@@ -1,6 +1,7 @@
 import unittest
 
 from app.resp import RespBuilder
+from app.resp import response
 
 
 class RespBuilderTests(unittest.TestCase):
@@ -28,3 +29,20 @@ class RespBuilderTests(unittest.TestCase):
 
     def test_empty_array(self):
         self.assertEqual(RespBuilder().empty_array().build(), b"*0\r\n")
+
+
+class ReplyHelperTests(unittest.TestCase):
+    def test_bulk_handles_none(self):
+        self.assertEqual(response.bulk(None), b"$-1\r\n")
+        self.assertEqual(response.bulk(b"x"), b"$1\r\nx\r\n")
+
+    def test_array_mixes_values_and_nulls(self):
+        self.assertEqual(response.array([b"a", None]), b"*2\r\n$1\r\na\r\n$-1\r\n")
+
+    def test_encode_nested_values(self):
+        data = response.encode([1, b"a", [None, "b"]])
+        self.assertEqual(data, b"*3\r\n:1\r\n$1\r\na\r\n*2\r\n$-1\r\n$1\r\nb\r\n")
+
+    def test_encode_rejects_unknown_types(self):
+        with self.assertRaises(TypeError):
+            response.encode(object())

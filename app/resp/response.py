@@ -60,3 +60,48 @@ class RespBuilder:
 
     def build(self):
         return bytes(self._data)
+
+
+OK = b"+OK\r\n"
+PONG = b"+PONG\r\n"
+QUEUED = b"+QUEUED\r\n"
+NULL_BULK = b"$-1\r\n"
+NULL_ARRAY = b"*-1\r\n"
+EMPTY_ARRAY = b"*0\r\n"
+
+
+def simple(text):
+    return b"+" + _to_bytes(text) + b"\r\n"
+
+
+def error(text):
+    return b"-" + _to_bytes(text) + b"\r\n"
+
+
+def integer(value):
+    return b":%d\r\n" % value
+
+
+def bulk(data):
+    if data is None:
+        return NULL_BULK
+    data = _to_bytes(data)
+    return b"$%d\r\n%s\r\n" % (len(data), data)
+
+
+def array(items):
+    return b"*%d\r\n" % len(items) + b"".join(bulk(item) for item in items)
+
+
+def encode(value):
+    if value is None:
+        return NULL_BULK
+    if isinstance(value, bool):
+        return integer(int(value))
+    if isinstance(value, int):
+        return integer(value)
+    if isinstance(value, (bytes, bytearray, str)):
+        return bulk(value)
+    if isinstance(value, (list, tuple)):
+        return b"*%d\r\n" % len(value) + b"".join(encode(item) for item in value)
+    raise TypeError("cannot encode %r" % type(value).__name__)

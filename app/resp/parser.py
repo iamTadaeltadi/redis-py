@@ -1,0 +1,69 @@
+import asyncio
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class ConnectionClosed(Exception):
+    pass
+
+
+class Parser:
+    def __init__(self, reader):
+        self._reader = reader
+        self.consumed = 0
+
+    async def parse(self):
+        prefix = await self._read_byte()
+        if prefix == b"*":
+            return await self._parse_array()
+        raise ProtocolError("Protocol error: expected '*', got %r" % prefix.decode("latin-1"))
+
+    async def _parse_array(self):
+        count = await self._read_number()
+        args = []
+        for _ in range(count):
+            prefix = await self._read_byte()
+            if prefix != b"$":
+                raise ProtocolError("Protocol error: expected '$', got %r" % prefix.decode("latin-1"))
+            length = await self._read_number()
+            if length < 0:
+                raise ProtocolError("Protocol error: invalid bulk length")
+            data = await self._read_exact(length + 2)
+            if data[-2:] != b"\r\n":
+                raise ProtocolError("Protocol error: missing CRLF after bulk string")
+            args.append(data[:-2])
+        return args
+
+    async def _read_line(self):
+        try:
+            line = await self._reader.readuntil(b"\r\n")
+        except asyncio.IncompleteReadError as exc:
+            raise ConnectionClosed() from exc
+        except asyncio.LimitOverrunError as exc:
+            raise ProtocolError("Protocol error: line too long") from exc
+        self.consumed += len(line)
+        return line[:-2]
+
+    async def _read_number(self):
+        line = await self._read_line()
+        digits = line[1:] if line[:1] == b"-" else line
+        if not digits.isdigit():
+            raise ProtocolError("Protocol error: invalid length")
+        return int(line)
+
+    async def _read_byte(self):
+        data = await self._reader.read(1)
+        if not data:
+            raise ConnectionClosed()
+        self.consumed += 1
+        return data
+
+    async def _read_exact(self, size):
+        try:
+            data = await self._reader.readexactly(size)
+        except asyncio.IncompleteReadError as exc:
+            raise ConnectionClosed() from exc
+        self.consumed += size
+        return data

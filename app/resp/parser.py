@@ -18,7 +18,7 @@ class Parser:
         prefix = await self._read_byte()
         if prefix == b"*":
             return await self._parse_array()
-        raise ProtocolError("Protocol error: expected '*', got %r" % prefix.decode("latin-1"))
+        return await self._parse_inline(prefix)
 
     async def _parse_array(self):
         count = await self._read_number()
@@ -35,6 +35,18 @@ class Parser:
                 raise ProtocolError("Protocol error: missing CRLF after bulk string")
             args.append(data[:-2])
         return args
+
+    async def _parse_inline(self, prefix):
+        if prefix == b"\n":
+            return []
+        try:
+            rest = await self._reader.readuntil(b"\n")
+        except asyncio.IncompleteReadError as exc:
+            raise ConnectionClosed() from exc
+        except asyncio.LimitOverrunError as exc:
+            raise ProtocolError("Protocol error: too big inline request") from exc
+        self.consumed += len(rest)
+        return (prefix + rest).split()
 
     async def _read_line(self):
         try:

@@ -98,3 +98,12 @@ class ParserTests(unittest.IsolatedAsyncioTestCase):
         parser = make_parser(b"*1\r\n$2\r\nabXX")
         with self.assertRaises(ProtocolError):
             await parser.parse()
+
+    async def test_inline_command(self):
+        parser = make_parser(b"SET  key value\r\nPING\n")
+        self.assertEqual(await parser.parse(), [b"SET", b"key", b"value"])
+        self.assertEqual(await parser.parse(), [b"PING"])
+
+    async def test_blank_inline_line(self):
+        parser = make_parser(b"\r\n")
+        self.assertEqual(await parser.parse(), [])

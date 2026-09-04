@@ -1,6 +1,8 @@
+import asyncio
 import unittest
 
 from app.resp import RespBuilder
+from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp import response
 
 
@@ -46,3 +48,53 @@ class ReplyHelperTests(unittest.TestCase):
     def test_encode_rejects_unknown_types(self):
         with self.assertRaises(TypeError):
             response.encode(object())
+
+
+def make_parser(data):
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    return Parser(reader)
+
+
+class ParserTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parses_command_array(self):
+        parser = make_parser(b"*2\r\n$4\r\nECHO\r\n$3\r\nhey\r\n")
+        self.assertEqual(await parser.parse(), [b"ECHO", b"hey"])
+
+    async def test_arguments_are_binary_safe(self):
+        parser = make_parser(b"*1\r\n$4\r\na\r\nb\r\n")
+        self.assertEqual(await parser.parse(), [b"a\r\nb"])
+
+    async def test_tracks_consumed_bytes(self):
+        first = b"*1\r\n$4\r\nPING\r\n"
+        second = b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n"
+        parser = make_parser(first + second)
+        await parser.parse()
+        self.assertEqual(parser.consumed, len(first))
+        await parser.parse()
+        self.assertEqual(parser.consumed, len(first) + len(second))
+
+    async def test_empty_array(self):
+        parser = make_parser(b"*0\r\n")
+        self.assertEqual(await parser.parse(), [])
+
+    async def test_end_of_stream(self):
+        parser = make_parser(b"")
+        with self.assertRaises(ConnectionClosed):
+            await parser.parse()
+
+    async def test_truncated_command(self):
+        parser = make_parser(b"*2\r\n$4\r\nECHO\r\n$3\r\nhe")
+        with self.assertRaises(ConnectionClosed):
+            await parser.parse()
+
+    async def test_rejects_non_bulk_element(self):
+        parser = make_parser(b"*1\r\n+OK\r\n")
+        with self.assertRaises(ProtocolError):
+            await parser.parse()
+
+    async def test_rejects_missing_terminator(self):
+        parser = make_parser(b"*1\r\n$2\r\nabXX")
+        with self.assertRaises(ProtocolError):
+            await parser.parse()

@@ -4,6 +4,7 @@ import unittest
 from app.resp import RespBuilder
 from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp import response
+from app.resp.parser import ARRAY_REPLY, BULK_STRING, ERROR_REPLY, INTEGER_REPLY, SIMPLE_STRING
 
 
 class RespBuilderTests(unittest.TestCase):
@@ -107,3 +108,22 @@ class ParserTests(unittest.IsolatedAsyncioTestCase):
     async def test_blank_inline_line(self):
         parser = make_parser(b"\r\n")
         self.assertEqual(await parser.parse(), [])
+
+    async def test_parses_replies(self):
+        parser = make_parser(b"+PONG\r\n-ERR no\r\n:42\r\n$3\r\nabc\r\n$-1\r\n")
+        pong = await parser.parse_reply()
+        self.assertEqual((pong.type, pong.value), (SIMPLE_STRING, b"PONG"))
+        failure = await parser.parse_reply()
+        self.assertEqual((failure.type, failure.value), (ERROR_REPLY, b"ERR no"))
+        number = await parser.parse_reply()
+        self.assertEqual((number.type, number.integer), (INTEGER_REPLY, 42))
+        text = await parser.parse_reply()
+        self.assertEqual((text.type, text.value), (BULK_STRING, b"abc"))
+        self.assertTrue((await parser.parse_reply()).null)
+
+    async def test_parses_nested_array_reply(self):
+        parser = make_parser(b"*2\r\n:1\r\n*1\r\n$1\r\na\r\n")
+        reply = await parser.parse_reply()
+        self.assertEqual(reply.type, ARRAY_REPLY)
+        self.assertEqual(reply.elements[0].integer, 1)
+        self.assertEqual(reply.elements[1].elements[0].value, b"a")

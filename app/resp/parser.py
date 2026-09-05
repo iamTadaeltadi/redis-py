@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass, field
 
 
 class ProtocolError(Exception):
@@ -7,6 +8,22 @@ class ProtocolError(Exception):
 
 class ConnectionClosed(Exception):
     pass
+
+
+SIMPLE_STRING = b"+"
+ERROR_REPLY = b"-"
+INTEGER_REPLY = b":"
+BULK_STRING = b"$"
+ARRAY_REPLY = b"*"
+
+
+@dataclass
+class Reply:
+    type: bytes
+    value: bytes = b""
+    integer: int = 0
+    elements: list = field(default_factory=list)
+    null: bool = False
 
 
 class Parser:
@@ -47,6 +64,26 @@ class Parser:
             raise ProtocolError("Protocol error: too big inline request") from exc
         self.consumed += len(rest)
         return (prefix + rest).split()
+
+    async def parse_reply(self):
+        prefix = await self._read_byte()
+        if prefix in (SIMPLE_STRING, ERROR_REPLY):
+            return Reply(prefix, value=await self._read_line())
+        if prefix == INTEGER_REPLY:
+            return Reply(prefix, integer=await self._read_number())
+        if prefix == BULK_STRING:
+            length = await self._read_number()
+            if length < 0:
+                return Reply(prefix, null=True)
+            data = await self._read_exact(length + 2)
+            return Reply(prefix, value=data[:-2])
+        if prefix == ARRAY_REPLY:
+            count = await self._read_number()
+            if count < 0:
+                return Reply(prefix, null=True)
+            elements = [await self.parse_reply() for _ in range(count)]
+            return Reply(prefix, elements=elements)
+        raise ProtocolError("invalid RESP reply prefix: %r" % prefix.decode("latin-1"))
 
     async def _read_line(self):
         try:

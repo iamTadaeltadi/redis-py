@@ -85,6 +85,15 @@ class Parser:
             return Reply(prefix, elements=elements)
         raise ProtocolError("invalid RESP reply prefix: %r" % prefix.decode("latin-1"))
 
+    async def read_rdb(self):
+        prefix = await self._read_byte()
+        if prefix != b"$":
+            raise ProtocolError("invalid RDB prefix: %r" % prefix.decode("latin-1"))
+        length = await self._read_number()
+        if length < 0:
+            raise ProtocolError("invalid RDB length")
+        return await self._read_exact(length)
+
     async def _read_line(self):
         try:
             line = await self._reader.readuntil(b"\r\n")

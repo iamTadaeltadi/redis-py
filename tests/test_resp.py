@@ -127,3 +127,8 @@ class ParserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.type, ARRAY_REPLY)
         self.assertEqual(reply.elements[0].integer, 1)
         self.assertEqual(reply.elements[1].elements[0].value, b"a")
+
+    async def test_reads_rdb_payload_without_trailing_crlf(self):
+        parser = make_parser(b"$5\r\nREDIS*1\r\n$4\r\nPING\r\n")
+        self.assertEqual(await parser.read_rdb(), b"REDIS")
+        self.assertEqual(await parser.parse(), [b"PING"])

@@ -1,0 +1,33 @@
+WRONG_TYPE = "WRONGTYPE Operation against a key holding the wrong kind of value"
+NOT_INTEGER = "ERR value is not an integer or out of range"
+NOT_FLOAT = "ERR value is not a valid float"
+OVERFLOW = "ERR increment or decrement would overflow"
+SYNTAX = "ERR syntax error"
+EMPTY_COMMAND = "ERR empty command"
+NO_SUCH_KEY = "ERR no such key"
+INDEX_OUT_OF_RANGE = "ERR index out of range"
+NEGATIVE_COUNT = "ERR value is out of range, must be positive"
+TIMEOUT_NOT_FLOAT = "ERR timeout is not a float or out of range"
+NEGATIVE_TIMEOUT = "ERR timeout is negative"
+
+
+class RedisError(Exception):
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+class QuitSignal(Exception):
+    pass
+
+
+def wrong_args(command):
+    return RedisError("ERR wrong number of arguments for '%s' command" % command)
+
+
+def unknown_command(name, args):
+    preview = " ".join("'%s'" % arg.decode("utf-8", "replace") for arg in args[:8])
+    return RedisError(
+        "ERR unknown command '%s', with args beginning with: %s"
+        % (name.decode("utf-8", "replace"), preview)
+    )

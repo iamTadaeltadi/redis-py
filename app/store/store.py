@@ -18,6 +18,9 @@ def type_name(value):
 class Store:
     def __init__(self):
         self._data = {}
+        self._versions = {}
+        self._watched = {}
+        self._clock = 0
 
     def __len__(self):
         return len(self._data)
@@ -31,6 +34,7 @@ class Store:
 
     def set(self, key, value, expires_at=None):
         self._data[key] = Entry(value, expires_at)
+        self.touch(key)
 
     def update(self, key, value):
         entry = self.get(key)
@@ -38,14 +42,38 @@ class Store:
             self.set(key, value)
             return
         entry.value = value
+        self.touch(key)
 
     def delete(self, key):
         if self._data.pop(key, None) is None:
             return False
+        self.touch(key)
         return True
 
     def keys(self):
         return [key for key in list(self._data) if self.get(key) is not None]
 
     def clear(self):
+        for key in self._data:
+            self.touch(key)
         self._data.clear()
+
+    def touch(self, key):
+        if key in self._watched:
+            self._clock += 1
+            self._versions[key] = self._clock
+
+    def version(self, key):
+        return self._versions.get(key, 0)
+
+    def watch(self, key):
+        self._watched[key] = self._watched.get(key, 0) + 1
+        return self.version(key)
+
+    def unwatch(self, key):
+        remaining = self._watched.get(key, 0) - 1
+        if remaining > 0:
+            self._watched[key] = remaining
+            return
+        self._watched.pop(key, None)
+        self._versions.pop(key, None)

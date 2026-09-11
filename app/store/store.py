@@ -1,3 +1,6 @@
+from app.util import now_ms
+
+
 class Entry:
     __slots__ = ("value", "expires_at")
 
@@ -21,6 +24,9 @@ class Store:
 
     def get(self, key):
         entry = self._data.get(key)
+        if entry is not None and entry.expires_at is not None and entry.expires_at <= now_ms():
+            self.delete(key)
+            return None
         return entry
 
     def set(self, key, value, expires_at=None):

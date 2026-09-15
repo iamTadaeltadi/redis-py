@@ -1,0 +1,53 @@
+import inspect
+from dataclasses import dataclass
+from enum import Enum
+
+from app import errors
+from app.command.registry import COMMANDS
+from app.config import Config
+from app.database import Database
+from app.errors import RedisError
+from app.store import Store
+
+
+class ExecutionMode(Enum):
+    CLIENT = 0
+    REPLICATION = 1
+    LOADING = 2
+
+
+@dataclass
+class Deps:
+    store: Store
+    db: Database
+    config: Config = None
+
+
+class Context:
+    def __init__(self, client, deps, mode, transaction=None):
+        self.client = client
+        self.deps = deps
+        self.mode = mode
+        self.transaction = transaction
+        self.store = deps.store
+        self.db = deps.db
+
+
+async def run(client, args, deps, persist, mode, transaction=None):
+    if not args:
+        raise RedisError(errors.EMPTY_COMMAND)
+    name = args[0].lower()
+    spec = COMMANDS.get(name)
+    if spec is None:
+        raise errors.unknown_command(args[0], args[1:])
+    if not spec.accepts(len(args)):
+        raise errors.wrong_args(name.decode())
+    ctx = Context(client, deps, mode, transaction)
+    result = spec.handler(ctx, args[1:])
+    if inspect.isawaitable(result):
+        result = await result
+    return result
+
+
+async def execute(client, args, deps):
+    return await run(client, args, deps, True, ExecutionMode.CLIENT)

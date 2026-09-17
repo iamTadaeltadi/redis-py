@@ -1,0 +1,112 @@
+import asyncio
+import logging
+
+from app.client import Client
+from app.command import Deps, execute
+from app.config import Config
+from app.database import Database
+from app.errors import QuitSignal, RedisError
+from app.resp import ConnectionClosed, Parser, ProtocolError
+from app.resp.response import OK, error
+from app.store import Store
+
+log = logging.getLogger("redis")
+
+READ_LIMIT = 1 << 26
+
+
+def build_deps(config=None):
+    config = config or Config()
+    store = Store()
+    deps = Deps(store=store, db=Database(store), config=config)
+    return deps
+
+
+class Server:
+    def __init__(self, config=None):
+        self.deps = build_deps(config)
+        self.config = self.deps.config
+        self._server = None
+        self._clients = set()
+        self._tasks = []
+
+    @property
+    def port(self):
+        return self._server.sockets[0].getsockname()[1]
+
+    async def start(self):
+        self._server = await asyncio.start_server(
+            self._handle, self.config.bind, self.config.port, limit=READ_LIMIT
+        )
+        log.info("listening on %s:%d", self.config.bind, self.port)
+
+    async def serve_forever(self):
+        await self.start()
+        async with self._server:
+            await self._server.serve_forever()
+
+    async def close(self):
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        for client in list(self._clients):
+            client.close()
+        if self._server is not None:
+            self._server.close()
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), 2)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _handle(self, reader, writer):
+        client = Client(reader, writer)
+        self._clients.add(client)
+        try:
+            await self._serve(client)
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            self._disconnect(client)
+
+    async def _serve(self, client):
+        incoming = asyncio.Queue(maxsize=16)
+        feeder = asyncio.create_task(self._read_commands(client, incoming))
+        try:
+            while True:
+                args = await incoming.get()
+                if args is None:
+                    return
+                if isinstance(args, ProtocolError):
+                    client.write(error("ERR %s" % args))
+                    return
+                if not args:
+                    continue
+                try:
+                    reply = await execute(client, args, self.deps)
+                except QuitSignal:
+                    client.write(OK)
+                    return
+                except RedisError as exc:
+                    reply = error(exc.message)
+                except Exception:
+                    log.exception("command failed: %r", args[0])
+                    reply = error("ERR internal error")
+                if reply:
+                    client.write(reply)
+                    await client.writer.drain()
+        finally:
+            feeder.cancel()
+
+    async def _read_commands(self, client, incoming):
+        parser = Parser(client.reader)
+        try:
+            while True:
+                await incoming.put(await parser.parse())
+        except ProtocolError as exc:
+            await incoming.put(exc)
+        except (ConnectionClosed, ConnectionError):
+            await incoming.put(None)
+
+    def _disconnect(self, client):
+        self._clients.discard(client)
+        client.close()

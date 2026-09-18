@@ -3,3 +3,6 @@ name = "redis-py-server"
 version = "0.1.0"
 description = "A Redis-compatible in-memory data store and server implemented in Python."
 requires-python = ">=3.10"
+
+[project.scripts]
+redis-py-server = "app.main:main"

@@ -7,12 +7,18 @@ from app.util import INT64_MAX, INT64_MIN, format_float, now_ms, parse_float, pa
 _EXPIRY_UNITS = {
     b"EX": (1000, False),
     b"PX": (1, False),
+    b"EXAT": (1000, True),
+    b"PXAT": (1, True),
 }
 
 
 class SetOptions:
     def __init__(self):
         self.expires_at = None
+        self.nx = False
+        self.xx = False
+        self.keep_ttl = False
+        self.get = False
 
 
 def _expiry(option, raw, name):
@@ -34,6 +40,18 @@ def _parse_set_options(args):
             options.expires_at = _expiry(name, args[index + 1], "set")
             index += 2
             continue
+        if name == b"NX":
+            options.nx = True
+        elif name == b"XX":
+            options.xx = True
+        elif name == b"KEEPTTL":
+            options.keep_ttl = True
+        elif name == b"GET":
+            options.get = True
+        else:
+            raise RedisError(errors.SYNTAX)
+        index += 1
+    if (options.nx and options.xx) or (options.keep_ttl and options.expires_at is not None):
         raise RedisError(errors.SYNTAX)
     return options
 
@@ -47,5 +65,12 @@ def get(ctx, args):
 def set_(ctx, args):
     key, value = args[0], args[1]
     options = _parse_set_options(args[2:])
-    ctx.store.set(key, value, options.expires_at)
-    return OK
+    old = ctx.db.read(key, bytes) if options.get else None
+    entry = ctx.store.get(key)
+    if (options.nx and entry is not None) or (options.xx and entry is None):
+        return bulk(old) if options.get else NULL_BULK
+    expires_at = options.expires_at
+    if options.keep_ttl and entry is not None:
+        expires_at = entry.expires_at
+    ctx.store.set(key, value, expires_at)
+    return bulk(old) if options.get else OK

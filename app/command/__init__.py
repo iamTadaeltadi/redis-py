@@ -2,3 +2,4 @@ from app.command.registry import COMMANDS, CommandSpec, command
 from app.command.dispatcher import Context, Deps, ExecutionMode, execute, run
 from app.command import connection
 from app.command import strings
+from app.command import keys

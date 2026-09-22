@@ -74,3 +74,22 @@ def set_(ctx, args):
         expires_at = entry.expires_at
     ctx.store.set(key, value, expires_at)
     return bulk(old) if options.get else OK
+
+
+def _increment(ctx, key, delta):
+    current = ctx.db.read(key, bytes)
+    value = (0 if current is None else parse_int(current)) + delta
+    if not INT64_MIN <= value <= INT64_MAX:
+        raise RedisError(errors.OVERFLOW)
+    ctx.store.update(key, b"%d" % value)
+    return integer(value)
+
+
+@command("incr", 2, write=True)
+def incr(ctx, args):
+    return _increment(ctx, args[0], 1)
+
+
+@command("decr", 2, write=True)
+def decr(ctx, args):
+    return _increment(ctx, args[0], -1)

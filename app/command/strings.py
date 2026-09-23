@@ -1,3 +1,5 @@
+import math
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -103,3 +105,14 @@ def incrby(ctx, args):
 @command("decrby", 3, write=True)
 def decrby(ctx, args):
     return _increment(ctx, args[0], -parse_int(args[1]))
+
+
+@command("incrbyfloat", 3, write=True)
+def incrbyfloat(ctx, args):
+    current = ctx.db.read(args[0], bytes)
+    value = (0.0 if current is None else parse_float(current)) + parse_float(args[1])
+    if math.isnan(value) or math.isinf(value):
+        raise RedisError("ERR increment would produce NaN or Infinity")
+    encoded = format_float(value)
+    ctx.store.update(args[0], encoded)
+    return bulk(encoded)

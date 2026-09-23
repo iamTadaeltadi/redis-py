@@ -93,3 +93,13 @@ def incr(ctx, args):
 @command("decr", 2, write=True)
 def decr(ctx, args):
     return _increment(ctx, args[0], -1)
+
+
+@command("incrby", 3, write=True)
+def incrby(ctx, args):
+    return _increment(ctx, args[0], parse_int(args[1]))
+
+
+@command("decrby", 3, write=True)
+def decrby(ctx, args):
+    return _increment(ctx, args[0], -parse_int(args[1]))

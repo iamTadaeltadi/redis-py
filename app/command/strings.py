@@ -116,3 +116,15 @@ def incrbyfloat(ctx, args):
     encoded = format_float(value)
     ctx.store.update(args[0], encoded)
     return bulk(encoded)
+
+
+@command("append", 3, write=True)
+def append(ctx, args):
+    value = (ctx.db.read(args[0], bytes) or b"") + args[1]
+    ctx.store.update(args[0], value)
+    return integer(len(value))
+
+
+@command("strlen", 2)
+def strlen(ctx, args):
+    return integer(len(ctx.db.read(args[0], bytes) or b""))

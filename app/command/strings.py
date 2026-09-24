@@ -128,3 +128,33 @@ def append(ctx, args):
 @command("strlen", 2)
 def strlen(ctx, args):
     return integer(len(ctx.db.read(args[0], bytes) or b""))
+
+
+@command("mget", -2)
+def mget(ctx, args):
+    values = []
+    for key in args:
+        entry = ctx.store.get(key)
+        found = entry is not None and isinstance(entry.value, bytes)
+        values.append(entry.value if found else None)
+    return array(values)
+
+
+@command("mset", -3, write=True)
+def mset(ctx, args):
+    if len(args) % 2:
+        raise errors.wrong_args("mset")
+    for index in range(0, len(args), 2):
+        ctx.store.set(args[index], args[index + 1])
+    return OK
+
+
+@command("msetnx", -3, write=True)
+def msetnx(ctx, args):
+    if len(args) % 2:
+        raise errors.wrong_args("msetnx")
+    if any(ctx.store.get(args[index]) is not None for index in range(0, len(args), 2)):
+        return integer(0)
+    for index in range(0, len(args), 2):
+        ctx.store.set(args[index], args[index + 1])
+    return integer(1)

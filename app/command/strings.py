@@ -185,3 +185,41 @@ def setex(ctx, args):
 @command("psetex", 4, write=True)
 def psetex(ctx, args):
     return _set_with_ttl(ctx, args, 1, "psetex")
+
+
+@command("getset", 3, write=True)
+def getset(ctx, args):
+    old = ctx.db.read(args[0], bytes)
+    ctx.store.set(args[0], args[1])
+    return bulk(old)
+
+
+@command("getdel", 2, write=True)
+def getdel(ctx, args):
+    old = ctx.db.read(args[0], bytes)
+    if old is not None:
+        ctx.store.delete(args[0])
+    return bulk(old)
+
+
+@command("getex", -2, write=True)
+def getex(ctx, args):
+    key = args[0]
+    value = ctx.db.read(key, bytes)
+    option = args[1].upper() if len(args) > 1 else None
+    persist = False
+    expires_at = None
+    if len(args) == 2 and option == b"PERSIST":
+        persist = True
+    elif len(args) == 3 and option in _EXPIRY_UNITS:
+        expires_at = _expiry(option, args[2], "getex")
+    elif len(args) != 1:
+        raise RedisError(errors.SYNTAX)
+    if value is None:
+        return NULL_BULK
+    entry = ctx.store.get(key)
+    if persist:
+        entry.expires_at = None
+    elif expires_at is not None:
+        entry.expires_at = expires_at
+    return bulk(value)

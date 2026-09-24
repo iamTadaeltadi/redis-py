@@ -158,3 +158,30 @@ def msetnx(ctx, args):
     for index in range(0, len(args), 2):
         ctx.store.set(args[index], args[index + 1])
     return integer(1)
+
+
+@command("setnx", 3, write=True)
+def setnx(ctx, args):
+    if ctx.store.get(args[0]) is not None:
+        return integer(0)
+    ctx.store.set(args[0], args[1])
+    return integer(1)
+
+
+def _set_with_ttl(ctx, args, unit, name):
+    ttl = parse_int(args[1])
+    if ttl <= 0:
+        raise RedisError("ERR invalid expire time in '%s' command" % name)
+    expires_at = now_ms() + ttl * unit
+    ctx.store.set(args[0], args[2], expires_at)
+    return OK
+
+
+@command("setex", 4, write=True)
+def setex(ctx, args):
+    return _set_with_ttl(ctx, args, 1000, "setex")
+
+
+@command("psetex", 4, write=True)
+def psetex(ctx, args):
+    return _set_with_ttl(ctx, args, 1, "psetex")

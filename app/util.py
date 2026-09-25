@@ -39,3 +39,15 @@ def format_float(value):
 
 def now_ms():
     return int(time.time() * 1000)
+
+
+def normalize_range(start, end, length):
+    if start < 0:
+        start += length
+    if end < 0:
+        end += length
+    start = max(start, 0)
+    end = min(end, length - 1)
+    if length == 0 or start >= length or start > end:
+        return None
+    return start, end

@@ -5,6 +5,9 @@ from app.command.registry import command
 from app.errors import RedisError
 from app.resp.response import NULL_BULK, OK, array, bulk, integer
 from app.util import INT64_MAX, INT64_MIN, format_float, now_ms, parse_float, parse_int
+from app.util import normalize_range
+
+MAX_STRING_SIZE = 512 * 1024 * 1024
 
 _EXPIRY_UNITS = {
     b"EX": (1000, False),
@@ -223,3 +226,32 @@ def getex(ctx, args):
     elif expires_at is not None:
         entry.expires_at = expires_at
     return bulk(value)
+
+
+@command("getrange", 4)
+def getrange(ctx, args):
+    value = ctx.db.read(args[0], bytes) or b""
+    bounds = normalize_range(parse_int(args[1]), parse_int(args[2]), len(value))
+    if bounds is None:
+        return bulk(b"")
+    return bulk(value[bounds[0]:bounds[1] + 1])
+
+
+command("substr", 4)(getrange)
+
+
+@command("setrange", 4, write=True)
+def setrange(ctx, args):
+    offset = parse_int(args[1])
+    if offset < 0:
+        raise RedisError("ERR offset is out of range")
+    current = ctx.db.read(args[0], bytes) or b""
+    patch = args[2]
+    if not patch:
+        return integer(len(current))
+    if offset + len(patch) > MAX_STRING_SIZE:
+        raise RedisError("ERR string exceeds maximum allowed size (proto-max-bulk-len)")
+    padded = current.ljust(offset, b"\x00")
+    updated = padded[:offset] + patch + padded[offset + len(patch):]
+    ctx.store.update(args[0], updated)
+    return integer(len(updated))

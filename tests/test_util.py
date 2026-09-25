@@ -2,6 +2,7 @@ import unittest
 
 from app.errors import RedisError
 from app.util import format_float, parse_float, parse_int
+from app.util import normalize_range
 
 
 class NumberTests(unittest.TestCase):
@@ -33,3 +34,19 @@ class NumberTests(unittest.TestCase):
         self.assertEqual(format_float(10.25), b"10.25")
         self.assertEqual(format_float(float("inf")), b"inf")
         self.assertEqual(format_float(float("-inf")), b"-inf")
+
+
+class RangeTests(unittest.TestCase):
+    def test_positive_indexes(self):
+        self.assertEqual(normalize_range(0, 2, 5), (0, 2))
+
+    def test_negative_indexes(self):
+        self.assertEqual(normalize_range(-3, -1, 5), (2, 4))
+
+    def test_clamps_out_of_range_indexes(self):
+        self.assertEqual(normalize_range(-100, 100, 5), (0, 4))
+
+    def test_empty_ranges(self):
+        self.assertIsNone(normalize_range(3, 1, 5))
+        self.assertIsNone(normalize_range(5, 9, 5))
+        self.assertIsNone(normalize_range(0, -1, 0))

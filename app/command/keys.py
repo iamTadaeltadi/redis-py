@@ -1,6 +1,7 @@
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
+from app.glob import glob_match
 from app.resp.response import NULL_BULK, OK, RespBuilder, array, bulk, integer, simple
 from app.store import type_name
 from app.util import now_ms, parse_int
@@ -123,3 +124,41 @@ def expiretime(ctx, args):
 @command("pexpiretime", 2)
 def pexpiretime(ctx, args):
     return integer(_expire_time(ctx, args[0], 1))
+
+
+@command("keys", 2)
+def keys(ctx, args):
+    return array([key for key in ctx.store.keys() if glob_match(args[0], key)])
+
+
+@command("scan", -2)
+def scan(ctx, args):
+    cursor = parse_int(args[0], "ERR invalid cursor")
+    pattern = None
+    wanted_type = None
+    count = 10
+    index = 1
+    while index < len(args):
+        option = args[index].upper()
+        if index + 1 >= len(args):
+            raise RedisError(errors.SYNTAX)
+        if option == b"MATCH":
+            pattern = args[index + 1]
+        elif option == b"COUNT":
+            count = parse_int(args[index + 1])
+            if count < 1:
+                raise RedisError(errors.SYNTAX)
+        elif option == b"TYPE":
+            wanted_type = args[index + 1].lower().decode("utf-8", "replace")
+        else:
+            raise RedisError(errors.SYNTAX)
+        index += 2
+    names = sorted(ctx.store.keys())
+    page = names[cursor:cursor + count]
+    next_cursor = cursor + count if cursor + count < len(names) else 0
+    if pattern is not None:
+        page = [key for key in page if glob_match(pattern, key)]
+    if wanted_type is not None:
+        page = [key for key in page if type_name(ctx.store.get(key).value) == wanted_type]
+    builder = RespBuilder().array(2).bulk_string(b"%d" % next_cursor)
+    return builder.array_bulk_strings(page).build()

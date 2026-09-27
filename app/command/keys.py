@@ -84,3 +84,42 @@ def ttl(ctx, args):
 @command("pttl", 2)
 def pttl(ctx, args):
     return integer(_remaining(ctx, args[0], 1))
+
+
+@command("expireat", -3, write=True)
+def expireat(ctx, args):
+    return _expire(ctx, args, 1000, True)
+
+
+@command("pexpireat", -3, write=True)
+def pexpireat(ctx, args):
+    return _expire(ctx, args, 1, True)
+
+
+@command("persist", 2, write=True)
+def persist(ctx, args):
+    entry = ctx.store.get(args[0])
+    if entry is None or entry.expires_at is None:
+        return integer(0)
+    entry.expires_at = None
+    ctx.store.touch(args[0])
+    return integer(1)
+
+
+def _expire_time(ctx, key, unit):
+    entry = ctx.store.get(key)
+    if entry is None:
+        return -2
+    if entry.expires_at is None:
+        return -1
+    return entry.expires_at // unit
+
+
+@command("expiretime", 2)
+def expiretime(ctx, args):
+    return integer(_expire_time(ctx, args[0], 1000))
+
+
+@command("pexpiretime", 2)
+def pexpiretime(ctx, args):
+    return integer(_expire_time(ctx, args[0], 1))

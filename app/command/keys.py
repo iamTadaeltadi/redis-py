@@ -1,3 +1,5 @@
+import random
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -187,3 +189,25 @@ def renamenx(ctx, args):
         return integer(0)
     _rename(ctx, args[0], args[1])
     return integer(1)
+
+
+@command("dbsize", 1)
+def dbsize(ctx, args):
+    return integer(len(ctx.store.keys()))
+
+
+@command("randomkey", 1)
+def randomkey(ctx, args):
+    names = ctx.store.keys()
+    if not names:
+        return NULL_BULK
+    return bulk(random.choice(names))
+
+
+@command("flushdb", -1, write=True)
+def flushdb(ctx, args):
+    ctx.store.clear()
+    return OK
+
+
+command("flushall", -1, write=True)(flushdb)

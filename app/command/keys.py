@@ -162,3 +162,28 @@ def scan(ctx, args):
         page = [key for key in page if type_name(ctx.store.get(key).value) == wanted_type]
     builder = RespBuilder().array(2).bulk_string(b"%d" % next_cursor)
     return builder.array_bulk_strings(page).build()
+
+
+def _rename(ctx, source, target):
+    entry = ctx.store.get(source)
+    if entry is None:
+        raise RedisError(errors.NO_SUCH_KEY)
+    if source != target:
+        ctx.store.delete(source)
+        ctx.store.set(target, entry.value, entry.expires_at)
+
+
+@command("rename", 3, write=True)
+def rename(ctx, args):
+    _rename(ctx, args[0], args[1])
+    return OK
+
+
+@command("renamenx", 3, write=True)
+def renamenx(ctx, args):
+    if ctx.store.get(args[0]) is None:
+        raise RedisError(errors.NO_SUCH_KEY)
+    if ctx.store.get(args[1]) is not None:
+        return integer(0)
+    _rename(ctx, args[0], args[1])
+    return integer(1)

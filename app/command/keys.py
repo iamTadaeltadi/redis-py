@@ -5,6 +5,7 @@ from app.command.registry import command
 from app.errors import RedisError
 from app.glob import glob_match
 from app.resp.response import NULL_BULK, OK, RespBuilder, array, bulk, integer, simple
+from app.store import copy_value
 from app.store import type_name
 from app.util import now_ms, parse_int
 
@@ -211,3 +212,27 @@ def flushdb(ctx, args):
 
 
 command("flushall", -1, write=True)(flushdb)
+
+
+@command("copy", -3, write=True)
+def copy(ctx, args):
+    replace = False
+    for option in args[2:]:
+        if option.upper() != b"REPLACE":
+            raise RedisError(errors.SYNTAX)
+        replace = True
+    entry = ctx.store.get(args[0])
+    if entry is None:
+        return integer(0)
+    if ctx.store.get(args[1]) is not None and not replace:
+        return integer(0)
+    ctx.store.set(args[1], copy_value(entry.value), entry.expires_at)
+    return integer(1)
+
+
+@command("touch", -2)
+def touch(ctx, args):
+    return integer(sum(1 for key in args if ctx.store.get(key) is not None))
+
+
+command("unlink", -2, write=True)(delete)

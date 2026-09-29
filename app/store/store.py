@@ -15,6 +15,14 @@ def type_name(value):
     return value.type_name
 
 
+def copy_value(value):
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, (dict, set)):
+        return type(value)(value)
+    return value.clone()
+
+
 class Store:
     def __init__(self):
         self._data = {}

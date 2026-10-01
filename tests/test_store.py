@@ -68,3 +68,13 @@ class StoreTests(unittest.TestCase):
         self.assertNotEqual(self.store.version(b"k"), 0)
         self.store.unwatch(b"k")
         self.assertEqual(self.store.version(b"k"), 0)
+
+    def test_expire_cycle_removes_expired_keys(self):
+        for index in range(50):
+            self.store.set(b"dead:%d" % index, b"v", now_ms() - 1)
+        self.store.set(b"alive", b"v", now_ms() + 60000)
+        removed = 0
+        for _ in range(5):
+            removed += self.store.expire_cycle(limit=20)
+        self.assertEqual(removed, 50)
+        self.assertEqual(len(self.store), 1)

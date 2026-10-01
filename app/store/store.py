@@ -29,6 +29,7 @@ class Store:
         self._versions = {}
         self._watched = {}
         self._clock = 0
+        self._sweep = []
 
     def __len__(self):
         return len(self._data)
@@ -85,3 +86,22 @@ class Store:
             return
         self._watched.pop(key, None)
         self._versions.pop(key, None)
+
+    def expire_cycle(self, limit=100):
+        now = now_ms()
+        removed = 0
+        refilled = False
+        for _ in range(limit):
+            if not self._sweep:
+                if refilled:
+                    break
+                self._sweep = list(self._data)
+                refilled = True
+                if not self._sweep:
+                    break
+            key = self._sweep.pop()
+            entry = self._data.get(key)
+            if entry is not None and entry.expires_at is not None and entry.expires_at <= now:
+                self.delete(key)
+                removed += 1
+        return removed

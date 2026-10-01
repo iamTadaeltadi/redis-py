@@ -38,6 +38,7 @@ class Server:
         self._server = await asyncio.start_server(
             self._handle, self.config.bind, self.config.port, limit=READ_LIMIT
         )
+        self._tasks.append(asyncio.create_task(self._expire_loop()))
         log.info("listening on %s:%d", self.config.bind, self.port)
 
     async def serve_forever(self):
@@ -57,6 +58,11 @@ class Server:
                 await asyncio.wait_for(self._server.wait_closed(), 2)
             except asyncio.TimeoutError:
                 pass
+
+    async def _expire_loop(self):
+        while True:
+            await asyncio.sleep(0.1)
+            self.deps.store.expire_cycle()
 
     async def _handle(self, reader, writer):
         client = Client(reader, writer)

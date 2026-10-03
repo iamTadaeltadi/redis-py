@@ -26,3 +26,21 @@ def rpush(ctx, args):
 @command("lpush", -3, write=True)
 def lpush(ctx, args):
     return _push(ctx, args, left=True)
+
+
+@command("lrange", 4)
+def lrange(ctx, args):
+    start, end = parse_int(args[1]), parse_int(args[2])
+    values = ctx.db.read(args[0], List)
+    if values is None:
+        return EMPTY_ARRAY
+    bounds = normalize_range(start, end, len(values))
+    if bounds is None:
+        return EMPTY_ARRAY
+    return array(values.lrange(*bounds))
+
+
+@command("llen", 2)
+def llen(ctx, args):
+    values = ctx.db.read(args[0], List)
+    return integer(0 if values is None else len(values))

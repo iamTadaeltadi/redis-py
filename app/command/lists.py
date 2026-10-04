@@ -44,3 +44,32 @@ def lrange(ctx, args):
 def llen(ctx, args):
     values = ctx.db.read(args[0], List)
     return integer(0 if values is None else len(values))
+
+
+def _pop(ctx, args, left, name):
+    if len(args) > 2:
+        raise errors.wrong_args(name)
+    count = None
+    if len(args) == 2:
+        count = parse_int(args[1], errors.NEGATIVE_COUNT)
+        if count < 0:
+            raise RedisError(errors.NEGATIVE_COUNT)
+    values = ctx.db.edit(args[0], List)
+    if values is None:
+        return NULL_BULK if count is None else NULL_ARRAY
+    amount = 1 if count is None else count
+    popped = values.lpop(amount) if left else values.rpop(amount)
+    ctx.db.prune(args[0])
+    if count is None:
+        return bulk(popped[0])
+    return array(popped)
+
+
+@command("lpop", -2, write=True)
+def lpop(ctx, args):
+    return _pop(ctx, args, True, "lpop")
+
+
+@command("rpop", -2, write=True)
+def rpop(ctx, args):
+    return _pop(ctx, args, False, "rpop")

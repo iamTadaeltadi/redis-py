@@ -1,3 +1,5 @@
+import asyncio
+
 from app.util import now_ms
 
 
@@ -23,6 +25,11 @@ def copy_value(value):
     return value.clone()
 
 
+class Waiter:
+    def __init__(self):
+        self.event = asyncio.Event()
+
+
 class Store:
     def __init__(self):
         self._data = {}
@@ -30,6 +37,7 @@ class Store:
         self._watched = {}
         self._clock = 0
         self._sweep = []
+        self._waiting = {}
 
     def __len__(self):
         return len(self._data)
@@ -105,3 +113,39 @@ class Store:
                 self.delete(key)
                 removed += 1
         return removed
+
+    def notify(self, key, count=None):
+        for waiter in self._waiting.get(key, ()):
+            if count is not None and count <= 0:
+                break
+            if waiter.event.is_set():
+                continue
+            waiter.event.set()
+            if count is not None:
+                count -= 1
+
+    def register_waiter(self, keys):
+        waiter = Waiter()
+        for key in keys:
+            self._waiting.setdefault(key, []).append(waiter)
+        return waiter
+
+    def remove_waiter(self, keys, waiter):
+        for key in keys:
+            waiters = self._waiting.get(key)
+            if not waiters:
+                continue
+            if waiter in waiters:
+                waiters.remove(waiter)
+            if not waiters:
+                del self._waiting[key]
+
+    async def wait(self, keys, timeout=None):
+        waiter = self.register_waiter(keys)
+        try:
+            await asyncio.wait_for(waiter.event.wait(), timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.remove_waiter(keys, waiter)

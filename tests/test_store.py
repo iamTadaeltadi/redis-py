@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 
 from app.store import Store, type_name
@@ -78,3 +79,31 @@ class StoreTests(unittest.TestCase):
             removed += self.store.expire_cycle(limit=20)
         self.assertEqual(removed, 50)
         self.assertEqual(len(self.store), 1)
+
+
+class WaiterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_times_out(self):
+        store = Store()
+        self.assertFalse(await store.wait([b"k"], 0.01))
+
+    async def test_notify_wakes_a_waiter(self):
+        store = Store()
+        task = asyncio.create_task(store.wait([b"k"], 1))
+        await asyncio.sleep(0)
+        store.notify(b"k", 1)
+        self.assertTrue(await task)
+
+    async def test_notify_count_limits_wakeups(self):
+        store = Store()
+        first = asyncio.create_task(store.wait([b"k"], 0.05))
+        second = asyncio.create_task(store.wait([b"k"], 0.05))
+        await asyncio.sleep(0)
+        store.notify(b"k", 1)
+        self.assertEqual([await first, await second], [True, False])
+
+    async def test_waiters_are_removed_after_waking(self):
+        store = Store()
+        await store.wait([b"a", b"b"], 0.01)
+        store.notify(b"a")
+        store.notify(b"b")
+        self.assertFalse(await store.wait([b"a"], 0.01))

@@ -33,3 +33,21 @@ class List:
 
     def rpop(self, count=1):
         return [self._items.pop() for _ in range(min(count, len(self._items)))]
+
+    def _position(self, index):
+        if index < 0:
+            index += len(self._items)
+        if 0 <= index < len(self._items):
+            return index
+        return None
+
+    def index(self, index):
+        position = self._position(index)
+        return None if position is None else self._items[position]
+
+    def set(self, index, value):
+        position = self._position(index)
+        if position is None:
+            return False
+        self._items[position] = value
+        return True

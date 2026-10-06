@@ -109,3 +109,21 @@ async def blpop(ctx, args):
 @command("brpop", -3, write=True)
 async def brpop(ctx, args):
     return await _blocking_pop(ctx, args, False)
+
+
+@command("lindex", 3)
+def lindex(ctx, args):
+    index = parse_int(args[1])
+    values = ctx.db.read(args[0], List)
+    return bulk(None if values is None else values.index(index))
+
+
+@command("lset", 4, write=True)
+def lset(ctx, args):
+    index = parse_int(args[1])
+    values = ctx.db.edit(args[0], List)
+    if values is None:
+        raise RedisError(errors.NO_SUCH_KEY)
+    if not values.set(index, args[2]):
+        raise RedisError(errors.INDEX_OUT_OF_RANGE)
+    return OK

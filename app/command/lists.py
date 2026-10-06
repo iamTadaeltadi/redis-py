@@ -1,3 +1,5 @@
+import time
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -15,6 +17,7 @@ def _push(ctx, args, left, create=True):
         values.lpush(*args[1:])
     else:
         values.rpush(*args[1:])
+    ctx.store.notify(key, len(args) - 1)
     return integer(len(values))
 
 
@@ -73,3 +76,36 @@ def lpop(ctx, args):
 @command("rpop", -2, write=True)
 def rpop(ctx, args):
     return _pop(ctx, args, False, "rpop")
+
+
+async def _blocking_pop(ctx, args, left):
+    keys = args[:-1]
+    timeout = parse_float(args[-1], errors.TIMEOUT_NOT_FLOAT)
+    if timeout < 0:
+        raise RedisError(errors.NEGATIVE_TIMEOUT)
+    deadline = None if timeout == 0 else time.monotonic() + timeout
+    while True:
+        for key in keys:
+            values = ctx.db.edit(key, List)
+            if values is None:
+                continue
+            value = (values.lpop() if left else values.rpop())[0]
+            ctx.db.prune(key)
+            return array([key, value])
+        if not ctx.can_block:
+            return NULL_ARRAY
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            return NULL_ARRAY
+        if not await ctx.block(keys, remaining):
+            return NULL_ARRAY
+
+
+@command("blpop", -3, write=True)
+async def blpop(ctx, args):
+    return await _blocking_pop(ctx, args, True)
+
+
+@command("brpop", -3, write=True)
+async def brpop(ctx, args):
+    return await _blocking_pop(ctx, args, False)

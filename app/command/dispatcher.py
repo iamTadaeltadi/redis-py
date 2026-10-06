@@ -32,6 +32,17 @@ class Context:
         self.store = deps.store
         self.db = deps.db
 
+    @property
+    def can_block(self):
+        return self.mode is ExecutionMode.CLIENT and self.transaction is None
+
+    async def block(self, keys, timeout):
+        self.client.blocked = True
+        try:
+            return await self.store.wait(keys, timeout)
+        finally:
+            self.client.blocked = False
+
 
 async def run(client, args, deps, persist, mode, transaction=None):
     if not args:

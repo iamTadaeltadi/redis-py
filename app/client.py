@@ -21,6 +21,8 @@ class Client:
         self.watch = {}
         self.write_offset = 0
         self.closed = False
+        self.blocked = False
+        self.task = None
 
     @property
     def address(self):

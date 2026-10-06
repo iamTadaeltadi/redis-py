@@ -67,6 +67,7 @@ class Server:
     async def _handle(self, reader, writer):
         client = Client(reader, writer)
         self._clients.add(client)
+        client.task = asyncio.current_task()
         try:
             await self._serve(client)
         except (ConnectionError, asyncio.CancelledError):
@@ -111,6 +112,8 @@ class Server:
         except ProtocolError as exc:
             await incoming.put(exc)
         except (ConnectionClosed, ConnectionError):
+            if client.blocked:
+                client.task.cancel()
             await incoming.put(None)
 
     def _disconnect(self, client):

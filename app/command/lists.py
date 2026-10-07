@@ -127,3 +127,28 @@ def lset(ctx, args):
     if not values.set(index, args[2]):
         raise RedisError(errors.INDEX_OUT_OF_RANGE)
     return OK
+
+
+@command("lrem", 4, write=True)
+def lrem(ctx, args):
+    count = parse_int(args[1])
+    values = ctx.db.edit(args[0], List)
+    if values is None:
+        return integer(0)
+    removed = values.remove(count, args[2])
+    ctx.db.prune(args[0])
+    return integer(removed)
+
+
+@command("ltrim", 4, write=True)
+def ltrim(ctx, args):
+    start, end = parse_int(args[1]), parse_int(args[2])
+    values = ctx.db.edit(args[0], List)
+    if values is None:
+        return OK
+    bounds = normalize_range(start, end, len(values))
+    if bounds is None:
+        ctx.store.delete(args[0])
+    else:
+        values.trim(*bounds)
+    return OK

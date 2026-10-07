@@ -51,3 +51,21 @@ class List:
             return False
         self._items[position] = value
         return True
+
+    def remove(self, count, value):
+        limit = abs(count) or len(self._items)
+        source = reversed(self._items) if count < 0 else iter(self._items)
+        kept = []
+        removed = 0
+        for item in source:
+            if item == value and removed < limit:
+                removed += 1
+            else:
+                kept.append(item)
+        if count < 0:
+            kept.reverse()
+        self._items = deque(kept)
+        return removed
+
+    def trim(self, start, end):
+        self._items = deque(islice(self._items, start, end + 1))

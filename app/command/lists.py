@@ -173,3 +173,36 @@ def lpushx(ctx, args):
 @command("rpushx", -3, write=True)
 def rpushx(ctx, args):
     return _push(ctx, args, left=False, create=False)
+
+
+def _move(ctx, source, target, from_left, to_left):
+    values = ctx.db.read(source, List)
+    if values is None:
+        return NULL_BULK
+    destination = values if source == target else ctx.db.edit(target, List, create=True)
+    ctx.store.touch(source)
+    value = (values.lpop() if from_left else values.rpop())[0]
+    if to_left:
+        destination.lpush(value)
+    else:
+        destination.rpush(value)
+    ctx.db.prune(source)
+    ctx.store.notify(target, 1)
+    return bulk(value)
+
+
+def _side(raw):
+    side = raw.upper()
+    if side not in (b"LEFT", b"RIGHT"):
+        raise RedisError(errors.SYNTAX)
+    return side == b"LEFT"
+
+
+@command("lmove", 5, write=True)
+def lmove(ctx, args):
+    return _move(ctx, args[0], args[1], _side(args[2]), _side(args[3]))
+
+
+@command("rpoplpush", 3, write=True)
+def rpoplpush(ctx, args):
+    return _move(ctx, args[0], args[1], False, True)

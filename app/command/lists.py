@@ -152,3 +152,24 @@ def ltrim(ctx, args):
     else:
         values.trim(*bounds)
     return OK
+
+
+@command("linsert", 5, write=True)
+def linsert(ctx, args):
+    where = args[1].upper()
+    if where not in (b"BEFORE", b"AFTER"):
+        raise RedisError(errors.SYNTAX)
+    values = ctx.db.edit(args[0], List)
+    if values is None:
+        return integer(0)
+    return integer(values.insert(args[2], args[3], where == b"BEFORE"))
+
+
+@command("lpushx", -3, write=True)
+def lpushx(ctx, args):
+    return _push(ctx, args, left=True, create=False)
+
+
+@command("rpushx", -3, write=True)
+def rpushx(ctx, args):
+    return _push(ctx, args, left=False, create=False)

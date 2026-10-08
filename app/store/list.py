@@ -69,3 +69,10 @@ class List:
 
     def trim(self, start, end):
         self._items = deque(islice(self._items, start, end + 1))
+
+    def insert(self, pivot, value, before):
+        for position, item in enumerate(self._items):
+            if item == pivot:
+                self._items.insert(position if before else position + 1, value)
+                return len(self._items)
+        return -1

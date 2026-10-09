@@ -14,6 +14,8 @@ class Entry:
 def type_name(value):
     if isinstance(value, bytes):
         return "string"
+    if isinstance(value, dict):
+        return "hash"
     return value.type_name
 
 

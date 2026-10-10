@@ -35,3 +35,24 @@ def hget(ctx, args):
 def hgetall(ctx, args):
     fields = ctx.db.read(args[0], dict) or {}
     return array([item for pair in fields.items() for item in pair])
+
+
+@command("hdel", -3, write=True)
+def hdel(ctx, args):
+    fields = ctx.db.edit(args[0], dict)
+    if fields is None:
+        return integer(0)
+    removed = sum(1 for field in args[1:] if fields.pop(field, None) is not None)
+    ctx.db.prune(args[0])
+    return integer(removed)
+
+
+@command("hexists", 3)
+def hexists(ctx, args):
+    fields = ctx.db.read(args[0], dict) or {}
+    return integer(1 if args[1] in fields else 0)
+
+
+@command("hlen", 2)
+def hlen(ctx, args):
+    return integer(len(ctx.db.read(args[0], dict) or {}))

@@ -1,3 +1,5 @@
+import math
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -78,3 +80,26 @@ def hmget(ctx, args):
 def hmset(ctx, args):
     _store_fields(ctx, "hmset", args)
     return OK
+
+
+@command("hincrby", 4, write=True)
+def hincrby(ctx, args):
+    delta = parse_int(args[2])
+    current = (ctx.db.read(args[0], dict) or {}).get(args[1], b"0")
+    value = parse_int(current, NOT_HASH_INTEGER) + delta
+    if not INT64_MIN <= value <= INT64_MAX:
+        raise RedisError(errors.OVERFLOW)
+    ctx.db.edit(args[0], dict, create=True)[args[1]] = b"%d" % value
+    return integer(value)
+
+
+@command("hincrbyfloat", 4, write=True)
+def hincrbyfloat(ctx, args):
+    delta = parse_float(args[2])
+    current = (ctx.db.read(args[0], dict) or {}).get(args[1], b"0")
+    value = parse_float(current, NOT_HASH_FLOAT) + delta
+    if math.isnan(value) or math.isinf(value):
+        raise RedisError("ERR increment would produce NaN or Infinity")
+    encoded = format_float(value)
+    ctx.db.edit(args[0], dict, create=True)[args[1]] = encoded
+    return bulk(encoded)

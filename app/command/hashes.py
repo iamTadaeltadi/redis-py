@@ -56,3 +56,25 @@ def hexists(ctx, args):
 @command("hlen", 2)
 def hlen(ctx, args):
     return integer(len(ctx.db.read(args[0], dict) or {}))
+
+
+@command("hkeys", 2)
+def hkeys(ctx, args):
+    return array(list(ctx.db.read(args[0], dict) or {}))
+
+
+@command("hvals", 2)
+def hvals(ctx, args):
+    return array(list((ctx.db.read(args[0], dict) or {}).values()))
+
+
+@command("hmget", -3)
+def hmget(ctx, args):
+    fields = ctx.db.read(args[0], dict) or {}
+    return array([fields.get(field) for field in args[1:]])
+
+
+@command("hmset", -4, write=True)
+def hmset(ctx, args):
+    _store_fields(ctx, "hmset", args)
+    return OK

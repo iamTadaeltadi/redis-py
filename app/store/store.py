@@ -16,6 +16,8 @@ def type_name(value):
         return "string"
     if isinstance(value, dict):
         return "hash"
+    if isinstance(value, set):
+        return "set"
     return value.type_name
 
 

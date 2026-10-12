@@ -5,3 +5,4 @@ from app.command import strings
 from app.command import keys
 from app.command import lists
 from app.command import hashes
+from app.command import sets

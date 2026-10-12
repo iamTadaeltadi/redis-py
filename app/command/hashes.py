@@ -103,3 +103,17 @@ def hincrbyfloat(ctx, args):
     encoded = format_float(value)
     ctx.db.edit(args[0], dict, create=True)[args[1]] = encoded
     return bulk(encoded)
+
+
+@command("hsetnx", 4, write=True)
+def hsetnx(ctx, args):
+    if args[1] in (ctx.db.read(args[0], dict) or {}):
+        return integer(0)
+    ctx.db.edit(args[0], dict, create=True)[args[1]] = args[2]
+    return integer(1)
+
+
+@command("hstrlen", 3)
+def hstrlen(ctx, args):
+    fields = ctx.db.read(args[0], dict) or {}
+    return integer(len(fields.get(args[1], b"")))

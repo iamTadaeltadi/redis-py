@@ -32,3 +32,17 @@ def smembers(ctx, args):
 @command("scard", 2)
 def scard(ctx, args):
     return integer(len(ctx.db.read(args[0], set) or ()))
+
+
+@command("sismember", 3)
+def sismember(ctx, args):
+    members = ctx.db.read(args[0], set) or ()
+    return integer(1 if args[1] in members else 0)
+
+
+@command("smismember", -3)
+def smismember(ctx, args):
+    members = ctx.db.read(args[0], set) or ()
+    return b"*%d\r\n" % (len(args) - 1) + b"".join(
+        integer(1 if member in members else 0) for member in args[1:]
+    )

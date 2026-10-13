@@ -86,3 +86,31 @@ def srandmember(ctx, args):
     if count < 0:
         return array([random.choice(members) for _ in range(-count)])
     return array(random.sample(members, min(count, len(members))))
+
+
+def _combine(ctx, keys, operation):
+    groups = [ctx.db.read(key, set) or set() for key in keys]
+    result = set(groups[0])
+    for group in groups[1:]:
+        if operation == "union":
+            result |= group
+        elif operation == "inter":
+            result &= group
+        else:
+            result -= group
+    return result
+
+
+@command("sunion", -2)
+def sunion(ctx, args):
+    return array(sorted(_combine(ctx, args, "union")))
+
+
+@command("sinter", -2)
+def sinter(ctx, args):
+    return array(sorted(_combine(ctx, args, "inter")))
+
+
+@command("sdiff", -2)
+def sdiff(ctx, args):
+    return array(sorted(_combine(ctx, args, "diff")))

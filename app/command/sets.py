@@ -114,3 +114,39 @@ def sinter(ctx, args):
 @command("sdiff", -2)
 def sdiff(ctx, args):
     return array(sorted(_combine(ctx, args, "diff")))
+
+
+def _combine_into(ctx, args, operation):
+    result = _combine(ctx, args[1:], operation)
+    if result:
+        ctx.store.set(args[0], result)
+    else:
+        ctx.store.delete(args[0])
+    return integer(len(result))
+
+
+@command("sunionstore", -3, write=True)
+def sunionstore(ctx, args):
+    return _combine_into(ctx, args, "union")
+
+
+@command("sinterstore", -3, write=True)
+def sinterstore(ctx, args):
+    return _combine_into(ctx, args, "inter")
+
+
+@command("sdiffstore", -3, write=True)
+def sdiffstore(ctx, args):
+    return _combine_into(ctx, args, "diff")
+
+
+@command("smove", 4, write=True)
+def smove(ctx, args):
+    source = ctx.db.read(args[0], set)
+    ctx.db.read(args[1], set)
+    if source is None or args[2] not in source:
+        return integer(0)
+    ctx.db.edit(args[0], set).discard(args[2])
+    ctx.db.edit(args[1], set, create=True).add(args[2])
+    ctx.db.prune(args[0])
+    return integer(1)

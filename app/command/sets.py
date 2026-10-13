@@ -1,3 +1,5 @@
+import random
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -46,3 +48,41 @@ def smismember(ctx, args):
     return b"*%d\r\n" % (len(args) - 1) + b"".join(
         integer(1 if member in members else 0) for member in args[1:]
     )
+
+
+def _count_argument(args, name):
+    if len(args) > 2:
+        raise errors.wrong_args(name)
+    if len(args) == 1:
+        return None
+    return parse_int(args[1])
+
+
+@command("spop", -2, write=True)
+def spop(ctx, args):
+    count = _count_argument(args, "spop")
+    if count is not None and count < 0:
+        raise RedisError(errors.NEGATIVE_COUNT)
+    members = ctx.db.edit(args[0], set)
+    if members is None:
+        return NULL_BULK if count is None else array([])
+    amount = 1 if count is None else min(count, len(members))
+    chosen = random.sample(sorted(members), amount)
+    members.difference_update(chosen)
+    ctx.db.prune(args[0])
+    if count is None:
+        return bulk(chosen[0])
+    return array(chosen)
+
+
+@command("srandmember", -2)
+def srandmember(ctx, args):
+    count = _count_argument(args, "srandmember")
+    members = sorted(ctx.db.read(args[0], set) or ())
+    if count is None:
+        return bulk(random.choice(members) if members else None)
+    if not members:
+        return array([])
+    if count < 0:
+        return array([random.choice(members) for _ in range(-count)])
+    return array(random.sample(members, min(count, len(members))))

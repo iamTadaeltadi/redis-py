@@ -67,3 +67,33 @@ def zadd(ctx, args):
     if b"INCR" in flags:
         return bulk(None if final is None else format_float(final))
     return integer(added + changed if b"CH" in flags else added)
+
+
+def _rank(ctx, args, reverse, name):
+    with_score = False
+    if len(args) == 3:
+        if args[2].upper() != b"WITHSCORE":
+            raise RedisError(errors.SYNTAX)
+        with_score = True
+    elif len(args) != 2:
+        raise errors.wrong_args(name)
+    zset = ctx.db.read(args[0], SortedSet)
+    rank = None if zset is None else zset.list.rank(args[1])
+    if rank is None:
+        return NULL_ARRAY if with_score else NULL_BULK
+    if reverse:
+        rank = len(zset) - 1 - rank
+    if not with_score:
+        return integer(rank)
+    score = format_float(zset.list.score(args[1]))
+    return RespBuilder().array(2).integer(rank).bulk_string(score).build()
+
+
+@command("zrank", -3)
+def zrank(ctx, args):
+    return _rank(ctx, args, False, "zrank")
+
+
+@command("zrevrank", -3)
+def zrevrank(ctx, args):
+    return _rank(ctx, args, True, "zrevrank")

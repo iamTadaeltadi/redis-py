@@ -122,6 +122,69 @@ class SkipList:
             self._level -= 1
         return True
 
+    def rank(self, member):
+        target = self._nodes.get(member)
+        if target is None:
+            return None
+        rank = 0
+        current = self._header
+        for level in range(self._level - 1, -1, -1):
+            following = current.forward[level]
+            while following is not None and not _less(
+                target.score, target.member, following.score, following.member
+            ):
+                rank += current.span[level]
+                current = following
+                if current is target:
+                    return rank - 1
+                following = current.forward[level]
+        return None
+
+    def _node_at(self, index):
+        target = index + 1
+        traversed = 0
+        current = self._header
+        for level in range(self._level - 1, -1, -1):
+            while (
+                current.forward[level] is not None
+                and traversed + current.span[level] <= target
+            ):
+                traversed += current.span[level]
+                current = current.forward[level]
+            if traversed == target:
+                return current
+        return None
+
+    def range(self, start, end):
+        node = self._node_at(start)
+        result = []
+        while node is not None and start <= end:
+            result.append((node.member, node.score))
+            node = node.forward[0]
+            start += 1
+        return result
+
+    def _first_in_score_range(self, minimum, exclusive):
+        current = self._header
+        for level in range(self._level - 1, -1, -1):
+            following = current.forward[level]
+            while following is not None and (
+                following.score < minimum or (exclusive and following.score == minimum)
+            ):
+                current = following
+                following = current.forward[level]
+        return current.forward[0]
+
+    def range_by_score(self, minimum, maximum, min_exclusive=False, max_exclusive=False):
+        node = self._first_in_score_range(minimum, min_exclusive)
+        result = []
+        while node is not None:
+            if node.score > maximum or (max_exclusive and node.score == maximum):
+                break
+            result.append((node.member, node.score))
+            node = node.forward[0]
+        return result
+
 
 class SortedSet:
     type_name = "zset"

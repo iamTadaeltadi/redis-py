@@ -1,3 +1,5 @@
+import math
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -7,6 +9,8 @@ from app.util import format_float, normalize_range, parse_float, parse_int
 
 NOT_SCORE = "ERR min or max is not a float"
 
+_ZADD_FLAGS = frozenset([b"NX", b"XX", b"GT", b"LT", b"CH", b"INCR"])
+
 
 def _score_pairs(raw):
     if not raw or len(raw) % 2:
@@ -14,8 +18,52 @@ def _score_pairs(raw):
     return [(parse_float(raw[index]), raw[index + 1]) for index in range(0, len(raw), 2)]
 
 
+def _apply_scores(zset, pairs, flags):
+    added = changed = 0
+    final = None
+    for score, member in pairs:
+        current = zset.list.score(member)
+        if current is None:
+            if b"XX" in flags:
+                continue
+            zset.list.insert(score, member)
+            added += 1
+            final = score
+            continue
+        if b"NX" in flags:
+            continue
+        if b"INCR" in flags:
+            score += current
+            if math.isnan(score):
+                raise RedisError("ERR resulting score is not a number (NaN)")
+        if b"GT" in flags and score <= current:
+            continue
+        if b"LT" in flags and score >= current:
+            continue
+        if score != current:
+            zset.list.insert(score, member)
+            changed += 1
+        final = score
+    return added, changed, final
+
+
 @command("zadd", -4, write=True)
 def zadd(ctx, args):
-    pairs = _score_pairs(args[1:])
+    flags = set()
+    index = 1
+    while index < len(args) and args[index].upper() in _ZADD_FLAGS:
+        flags.add(args[index].upper())
+        index += 1
+    pairs = _score_pairs(args[index:])
+    if b"NX" in flags and b"XX" in flags:
+        raise RedisError("ERR XX and NX options at the same time are not compatible")
+    if b"NX" in flags and (b"GT" in flags or b"LT" in flags) or {b"GT", b"LT"} <= flags:
+        raise RedisError("ERR GT, LT, and/or NX options at the same time are not compatible")
+    if b"INCR" in flags and len(pairs) != 1:
+        raise RedisError("ERR INCR option supports a single increment-element pair")
     zset = ctx.db.edit(args[0], SortedSet, create=True)
-    return integer(sum(1 for score, member in pairs if zset.list.insert(score, member)))
+    added, changed, final = _apply_scores(zset, pairs, flags)
+    ctx.db.prune(args[0])
+    if b"INCR" in flags:
+        return bulk(None if final is None else format_float(final))
+    return integer(added + changed if b"CH" in flags else added)

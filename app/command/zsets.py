@@ -204,3 +204,13 @@ def zscore(ctx, args):
 def zmscore(ctx, args):
     zset = ctx.db.read(args[0], SortedSet)
     return array([_score(zset, member) for member in args[1:]])
+
+
+@command("zrem", -3, write=True)
+def zrem(ctx, args):
+    zset = ctx.db.edit(args[0], SortedSet)
+    if zset is None:
+        return integer(0)
+    removed = sum(1 for member in args[1:] if zset.list.delete(member))
+    ctx.db.prune(args[0])
+    return integer(removed)

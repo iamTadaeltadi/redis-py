@@ -97,3 +97,26 @@ def zrank(ctx, args):
 @command("zrevrank", -3)
 def zrevrank(ctx, args):
     return _rank(ctx, args, True, "zrevrank")
+
+
+def _rank_range(zset, start, end, reverse=False):
+    if zset is None:
+        return []
+    bounds = normalize_range(start, end, len(zset))
+    if bounds is None:
+        return []
+    if not reverse:
+        return zset.list.range(*bounds)
+    last = len(zset) - 1
+    pairs = zset.list.range(last - bounds[1], last - bounds[0])
+    pairs.reverse()
+    return pairs
+
+
+@command("zrange", -4)
+def zrange(ctx, args):
+    if len(args) != 3:
+        raise RedisError(errors.SYNTAX)
+    start, end = parse_int(args[1]), parse_int(args[2])
+    pairs = _rank_range(ctx.db.read(args[0], SortedSet), start, end)
+    return array([member for member, _ in pairs])

@@ -182,3 +182,25 @@ def zrevrange(ctx, args):
     start, end = parse_int(args[1]), parse_int(args[2])
     pairs = _rank_range(ctx.db.read(args[0], SortedSet), start, end, True)
     return _reply(pairs, b"WITHSCORES" in options)
+
+
+@command("zcard", 2)
+def zcard(ctx, args):
+    zset = ctx.db.read(args[0], SortedSet)
+    return integer(0 if zset is None else len(zset))
+
+
+def _score(zset, member):
+    score = None if zset is None else zset.list.score(member)
+    return None if score is None else format_float(score)
+
+
+@command("zscore", 3)
+def zscore(ctx, args):
+    return bulk(_score(ctx.db.read(args[0], SortedSet), args[1]))
+
+
+@command("zmscore", -3)
+def zmscore(ctx, args):
+    zset = ctx.db.read(args[0], SortedSet)
+    return array([_score(zset, member) for member in args[1:]])

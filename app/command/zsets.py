@@ -113,10 +113,72 @@ def _rank_range(zset, start, end, reverse=False):
     return pairs
 
 
+def _score_bound(raw):
+    exclusive = raw[:1] == b"("
+    return parse_float(raw[1:] if exclusive else raw, NOT_SCORE), exclusive
+
+
+def _score_range(zset, low, high, reverse=False, offset=0, count=None):
+    minimum, min_exclusive = _score_bound(low)
+    maximum, max_exclusive = _score_bound(high)
+    if zset is None or offset < 0:
+        return []
+    pairs = zset.list.range_by_score(minimum, maximum, min_exclusive, max_exclusive)
+    if reverse:
+        pairs.reverse()
+    if count is None or count < 0:
+        return pairs[offset:]
+    return pairs[offset:offset + count]
+
+
+def _reply(pairs, with_scores):
+    if not with_scores:
+        return array([member for member, _ in pairs])
+    flat = []
+    for member, score in pairs:
+        flat.append(member)
+        flat.append(format_float(score))
+    return array(flat)
+
+
+def _range_options(args, allowed):
+    options = {"offset": 0, "count": None}
+    index = 0
+    while index < len(args):
+        name = args[index].upper()
+        if name == b"LIMIT" and b"LIMIT" in allowed and index + 2 < len(args):
+            options["offset"] = parse_int(args[index + 1])
+            options["count"] = parse_int(args[index + 2])
+            index += 3
+            continue
+        if name not in allowed or name == b"LIMIT":
+            raise RedisError(errors.SYNTAX)
+        options[name] = True
+        index += 1
+    return options
+
+
 @command("zrange", -4)
 def zrange(ctx, args):
-    if len(args) != 3:
-        raise RedisError(errors.SYNTAX)
+    options = _range_options(args[3:], (b"BYSCORE", b"REV", b"WITHSCORES", b"LIMIT"))
+    reverse = b"REV" in options
+    if b"BYSCORE" in options:
+        low, high = (args[2], args[1]) if reverse else (args[1], args[2])
+        zset = ctx.db.read(args[0], SortedSet)
+        pairs = _score_range(zset, low, high, reverse, options["offset"], options["count"])
+    elif options["count"] is not None:
+        raise RedisError(
+            "ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX"
+        )
+    else:
+        start, end = parse_int(args[1]), parse_int(args[2])
+        pairs = _rank_range(ctx.db.read(args[0], SortedSet), start, end, reverse)
+    return _reply(pairs, b"WITHSCORES" in options)
+
+
+@command("zrevrange", -4)
+def zrevrange(ctx, args):
+    options = _range_options(args[3:], (b"WITHSCORES",))
     start, end = parse_int(args[1]), parse_int(args[2])
-    pairs = _rank_range(ctx.db.read(args[0], SortedSet), start, end)
-    return array([member for member, _ in pairs])
+    pairs = _rank_range(ctx.db.read(args[0], SortedSet), start, end, True)
+    return _reply(pairs, b"WITHSCORES" in options)

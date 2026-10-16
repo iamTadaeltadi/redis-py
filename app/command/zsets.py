@@ -214,3 +214,15 @@ def zrem(ctx, args):
     removed = sum(1 for member in args[1:] if zset.list.delete(member))
     ctx.db.prune(args[0])
     return integer(removed)
+
+
+@command("zincrby", 4, write=True)
+def zincrby(ctx, args):
+    delta = parse_float(args[1])
+    zset = ctx.db.edit(args[0], SortedSet, create=True)
+    score = (zset.list.score(args[2]) or 0.0) + delta
+    if math.isnan(score):
+        ctx.db.prune(args[0])
+        raise RedisError("ERR resulting score is not a number (NaN)")
+    zset.list.insert(score, args[2])
+    return bulk(format_float(score))

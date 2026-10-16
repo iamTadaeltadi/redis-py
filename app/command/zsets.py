@@ -239,3 +239,27 @@ def zrangebyscore(ctx, args):
     zset = ctx.db.read(args[0], SortedSet)
     pairs = _score_range(zset, args[1], args[2], False, options["offset"], options["count"])
     return _reply(pairs, b"WITHSCORES" in options)
+
+
+def _pop(ctx, args, highest, name):
+    if len(args) > 2:
+        raise errors.wrong_args(name)
+    count = parse_int(args[1]) if len(args) == 2 else 1
+    zset = ctx.db.edit(args[0], SortedSet)
+    if zset is None or count <= 0:
+        return EMPTY_ARRAY
+    pairs = _rank_range(zset, 0, count - 1, highest)
+    for member, _ in pairs:
+        zset.list.delete(member)
+    ctx.db.prune(args[0])
+    return _reply(pairs, True)
+
+
+@command("zpopmin", -2, write=True)
+def zpopmin(ctx, args):
+    return _pop(ctx, args, False, "zpopmin")
+
+
+@command("zpopmax", -2, write=True)
+def zpopmax(ctx, args):
+    return _pop(ctx, args, True, "zpopmax")

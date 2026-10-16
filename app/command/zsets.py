@@ -263,3 +263,25 @@ def zpopmin(ctx, args):
 @command("zpopmax", -2, write=True)
 def zpopmax(ctx, args):
     return _pop(ctx, args, True, "zpopmax")
+
+
+def _remove(ctx, key, zset, pairs):
+    for member, _ in pairs:
+        zset.list.delete(member)
+    ctx.db.prune(key)
+    return integer(len(pairs))
+
+
+@command("zremrangebyrank", 4, write=True)
+def zremrangebyrank(ctx, args):
+    start, end = parse_int(args[1]), parse_int(args[2])
+    zset = ctx.db.edit(args[0], SortedSet)
+    return _remove(ctx, args[0], zset, _rank_range(zset, start, end))
+
+
+@command("zremrangebyscore", 4, write=True)
+def zremrangebyscore(ctx, args):
+    _score_bound(args[1])
+    _score_bound(args[2])
+    zset = ctx.db.edit(args[0], SortedSet)
+    return _remove(ctx, args[0], zset, _score_range(zset, args[1], args[2]))

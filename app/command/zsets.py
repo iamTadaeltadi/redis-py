@@ -226,3 +226,16 @@ def zincrby(ctx, args):
         raise RedisError("ERR resulting score is not a number (NaN)")
     zset.list.insert(score, args[2])
     return bulk(format_float(score))
+
+
+@command("zcount", 4)
+def zcount(ctx, args):
+    return integer(len(_score_range(ctx.db.read(args[0], SortedSet), args[1], args[2])))
+
+
+@command("zrangebyscore", -4)
+def zrangebyscore(ctx, args):
+    options = _range_options(args[3:], (b"WITHSCORES", b"LIMIT"))
+    zset = ctx.db.read(args[0], SortedSet)
+    pairs = _score_range(zset, args[1], args[2], False, options["offset"], options["count"])
+    return _reply(pairs, b"WITHSCORES" in options)

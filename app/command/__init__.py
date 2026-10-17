@@ -7,3 +7,4 @@ from app.command import lists
 from app.command import hashes
 from app.command import sets
 from app.command import zsets
+from app.command import bits

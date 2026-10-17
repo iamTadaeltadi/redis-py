@@ -43,3 +43,32 @@ def getbit(ctx, args):
     if index >= len(data):
         return integer(0)
     return integer((data[index] >> (7 - (offset & 7))) & 1)
+
+
+def _popcount(data):
+    return int.from_bytes(data, "big").bit_count()
+
+
+@command("bitcount", -2)
+def bitcount(ctx, args):
+    data = ctx.db.read(args[0], bytes) or b""
+    if len(args) == 1:
+        return integer(_popcount(data))
+    if len(args) not in (3, 4):
+        raise RedisError(errors.SYNTAX)
+    start, end = parse_int(args[1]), parse_int(args[2])
+    by_bit = False
+    if len(args) == 4:
+        unit = args[3].upper()
+        if unit not in (b"BYTE", b"BIT"):
+            raise RedisError(errors.SYNTAX)
+        by_bit = unit == b"BIT"
+    total = len(data) * 8 if by_bit else len(data)
+    bounds = normalize_range(start, end, total)
+    if bounds is None:
+        return integer(0)
+    if not by_bit:
+        return integer(_popcount(data[bounds[0]:bounds[1] + 1]))
+    width = bounds[1] - bounds[0] + 1
+    window = int.from_bytes(data, "big") >> (total - 1 - bounds[1])
+    return integer((window & ((1 << width) - 1)).bit_count())

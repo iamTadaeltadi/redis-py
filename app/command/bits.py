@@ -1,3 +1,6 @@
+import functools
+import operator
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -72,3 +75,26 @@ def bitcount(ctx, args):
     width = bounds[1] - bounds[0] + 1
     window = int.from_bytes(data, "big") >> (total - 1 - bounds[1])
     return integer((window & ((1 << width) - 1)).bit_count())
+
+_BIT_OPERATORS = {b"AND": operator.and_, b"OR": operator.or_, b"XOR": operator.xor}
+
+
+@command("bitop", -4, write=True)
+def bitop(ctx, args):
+    operation = args[0].upper()
+    sources = [ctx.db.read(key, bytes) or b"" for key in args[2:]]
+    if operation == b"NOT":
+        if len(sources) != 1:
+            raise RedisError("ERR BITOP NOT must be called with a single source key.")
+        result = bytes(~byte & 0xFF for byte in sources[0])
+    elif operation in _BIT_OPERATORS:
+        size = max(len(source) for source in sources)
+        numbers = [int.from_bytes(source.ljust(size, b"\x00"), "big") for source in sources]
+        result = functools.reduce(_BIT_OPERATORS[operation], numbers).to_bytes(size, "big")
+    else:
+        raise RedisError(errors.SYNTAX)
+    if result:
+        ctx.store.set(args[1], result)
+    else:
+        ctx.store.delete(args[1])
+    return integer(len(result))

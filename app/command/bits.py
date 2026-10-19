@@ -98,3 +98,31 @@ def bitop(ctx, args):
     else:
         ctx.store.delete(args[1])
     return integer(len(result))
+
+
+@command("bitpos", -3)
+def bitpos(ctx, args):
+    if args[1] not in (b"0", b"1"):
+        raise RedisError("ERR The bit argument must be 1 or 0.")
+    if len(args) > 4:
+        raise RedisError(errors.SYNTAX)
+    bit = int(args[1])
+    data = ctx.db.read(args[0], bytes) or b""
+    if not data:
+        return integer(-1 if bit else 0)
+    start = parse_int(args[2]) if len(args) > 2 else 0
+    end = parse_int(args[3]) if len(args) > 3 else -1
+    bounds = normalize_range(start, end, len(data))
+    if bounds is None:
+        return integer(-1)
+    skip = 0x00 if bit else 0xFF
+    for index in range(bounds[0], bounds[1] + 1):
+        byte = data[index]
+        if byte == skip:
+            continue
+        for shift in range(8):
+            if (byte >> (7 - shift)) & 1 == bit:
+                return integer(index * 8 + shift)
+    if bit == 0 and len(args) < 4:
+        return integer(len(data) * 8)
+    return integer(-1)

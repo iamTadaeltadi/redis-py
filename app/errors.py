@@ -31,3 +31,7 @@ def unknown_command(name, args):
         "ERR unknown command '%s', with args beginning with: %s"
         % (name.decode("utf-8", "replace"), preview)
     )
+
+
+def invalid_lon_lat(longitude, latitude):
+    return RedisError("ERR invalid longitude,latitude pair %f,%f" % (longitude, latitude))

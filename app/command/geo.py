@@ -68,3 +68,27 @@ def geodist(ctx, args):
         return NULL_BULK
     meters = geohash.distance(first[0], first[1], second[0], second[1])
     return bulk(b"%.4f" % (meters / unit))
+
+
+def _positive(raw):
+    value = parse_float(raw)
+    if value < 0:
+        raise RedisError("ERR radius cannot be negative")
+    return value
+
+
+@command("geosearch", 8)
+def geosearch(ctx, args):
+    if args[1].upper() != b"FROMLONLAT" or args[4].upper() != b"BYRADIUS":
+        raise RedisError(errors.SYNTAX)
+    longitude, latitude = _point(args[2], args[3])
+    radius = _positive(args[5]) * _unit(args[6])
+    zset = ctx.db.read(args[0], SortedSet)
+    if zset is None:
+        return EMPTY_ARRAY
+    found = []
+    for member, score in zset.list:
+        position = geohash.decode(int(score))
+        if geohash.distance(latitude, longitude, position[0], position[1]) <= radius:
+            found.append(member)
+    return array(found)

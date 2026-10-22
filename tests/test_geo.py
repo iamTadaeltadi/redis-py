@@ -1,6 +1,7 @@
 import unittest
 
 from app import geohash
+from tests.helpers import CommandTestCase
 
 CITIES = {
     "Bangkok": (13.7220, 100.5252, 3962257306574459),
@@ -45,3 +46,74 @@ class GeohashTests(unittest.TestCase):
         london = CITIES["London"]
         meters = geohash.distance(paris[0], paris[1], london[0], london[1])
         self.assertAlmostEqual(meters / 1000, 343.5, delta=1.5)
+
+
+class GeoCommandTests(CommandTestCase):
+    async def seed(self):
+        await self.cmd(
+            "GEOADD", "geo",
+            "13.361389", "38.115556", "Palermo",
+            "15.087269", "37.502669", "Catania",
+            "2.3488", "48.8534", "Paris",
+        )
+
+    async def test_geoadd_stores_a_sorted_set(self):
+        self.assertEqual(await self.cmd("GEOADD", "geo", "2.3488", "48.8534", "Paris"), 1)
+        self.assertEqual(await self.cmd("GEOADD", "geo", "2.3488", "48.8534", "Paris"), 0)
+        self.assertEqual(await self.cmd("TYPE", "geo"), "zset")
+        self.assertEqual(await self.cmd("ZSCORE", "geo", "Paris"), b"3663832752681684")
+
+    async def test_geoadd_validates_coordinates(self):
+        self.assertError(await self.cmd("GEOADD", "geo", "181", "0", "x"), "ERR invalid longitude,latitude pair")
+        self.assertError(await self.cmd("GEOADD", "geo", "0", "86", "x"), "ERR invalid longitude,latitude pair")
+        self.assertError(await self.cmd("GEOADD", "geo", "a", "0", "x"), "ERR value is not a valid float")
+        self.assertError(await self.cmd("GEOADD", "geo", "0", "0", "x", "1"), "ERR syntax error")
+
+    async def test_geopos(self):
+        await self.seed()
+        positions = await self.cmd("GEOPOS", "geo", "Paris", "Nowhere")
+        self.assertAlmostEqual(float(positions[0][0]), 2.3488, places=5)
+        self.assertAlmostEqual(float(positions[0][1]), 48.8534, places=5)
+        self.assertIsNone(positions[1])
+        self.assertEqual(await self.cmd("GEOPOS", "missing", "a", "b"), [None, None])
+
+    async def test_geodist(self):
+        await self.seed()
+        meters = float(await self.cmd("GEODIST", "geo", "Palermo", "Catania"))
+        self.assertAlmostEqual(meters, 166274.15, delta=1)
+        kilometres = float(await self.cmd("GEODIST", "geo", "Palermo", "Catania", "km"))
+        self.assertAlmostEqual(kilometres, 166.2742, delta=0.001)
+        self.assertIsNone(await self.cmd("GEODIST", "geo", "Palermo", "Nowhere"))
+        self.assertError(await self.cmd("GEODIST", "geo", "Palermo", "Catania", "yards"), "ERR unsupported unit")
+
+    async def test_geosearch_by_radius(self):
+        await self.seed()
+        found = await self.cmd("GEOSEARCH", "geo", "FROMLONLAT", "15", "37", "BYRADIUS", "200", "km")
+        self.assertEqual(sorted(found), [b"Catania", b"Palermo"])
+        near = await self.cmd("GEOSEARCH", "geo", "FROMLONLAT", "15", "37", "BYRADIUS", "100", "km")
+        self.assertEqual(near, [b"Catania"])
+        self.assertEqual(
+            await self.cmd("GEOSEARCH", "missing", "FROMLONLAT", "15", "37", "BYRADIUS", "1", "km"), []
+        )
+
+    async def test_geosearch_options(self):
+        await self.seed()
+        ordered = await self.cmd(
+            "GEOSEARCH", "geo", "FROMMEMBER", "Palermo", "BYRADIUS", "200", "km", "DESC"
+        )
+        self.assertEqual(ordered, [b"Catania", b"Palermo"])
+        nearest = await self.cmd(
+            "GEOSEARCH", "geo", "FROMLONLAT", "15", "37", "BYRADIUS", "200", "km",
+            "ASC", "COUNT", "1", "WITHDIST", "WITHCOORD",
+        )
+        self.assertEqual(nearest[0][0], b"Catania")
+        self.assertAlmostEqual(float(nearest[0][1]), 56.4413, delta=0.01)
+        self.assertAlmostEqual(float(nearest[0][2][0]), 15.087269, places=4)
+        boxed = await self.cmd(
+            "GEOSEARCH", "geo", "FROMLONLAT", "15", "37", "BYBOX", "400", "400", "km", "ASC"
+        )
+        self.assertEqual(boxed, [b"Catania", b"Palermo"])
+        self.assertError(
+            await self.cmd("GEOSEARCH", "geo", "FROMLONLAT", "15", "37", "BYRADIUS", "1", "km", "BOGUS"),
+            "ERR syntax error",
+        )

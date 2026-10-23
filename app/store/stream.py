@@ -1,3 +1,5 @@
+import bisect
+
 from app.errors import RedisError
 from app.util import now_ms
 
@@ -23,6 +25,10 @@ def parse_id(raw, missing_sequence=0):
 
 def format_id(entry_id):
     return b"%d-%d" % entry_id
+
+
+def _entry_id(entry):
+    return entry[0]
 
 
 class Stream:
@@ -66,3 +72,16 @@ class Stream:
         self.entries.append((entry_id, fields))
         self.last_id = entry_id
         return entry_id
+
+    def range(self, start, end, count=None, reverse=False):
+        low = bisect.bisect_left(self.entries, start, key=_entry_id)
+        high = bisect.bisect_right(self.entries, end, key=_entry_id)
+        selected = self.entries[low:high]
+        if reverse:
+            selected.reverse()
+        return selected if count is None else selected[:count]
+
+    def after(self, entry_id, count=None):
+        low = bisect.bisect_right(self.entries, entry_id, key=_entry_id)
+        selected = self.entries[low:]
+        return selected if count is None else selected[:count]

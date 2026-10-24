@@ -49,3 +49,62 @@ def xadd(ctx, args):
         stream.trim(threshold)
     ctx.store.notify(key)
     return bulk(format_id(entry_id))
+
+
+def _shift(entry_id, step):
+    milliseconds, sequence = entry_id
+    sequence += step
+    if sequence < 0:
+        milliseconds, sequence = milliseconds - 1, MAX_PART
+    elif sequence > MAX_PART:
+        milliseconds, sequence = milliseconds + 1, 0
+    if not 0 <= milliseconds <= MAX_PART:
+        raise RedisError(INVALID_ID)
+    return milliseconds, sequence
+
+
+def _range_bound(raw, is_end):
+    exclusive = raw[:1] == b"("
+    if exclusive:
+        raw = raw[1:]
+    if raw == b"-":
+        entry_id = (0, 0)
+    elif raw == b"+":
+        entry_id = (MAX_PART, MAX_PART)
+    else:
+        entry_id = parse_id(raw, MAX_PART if is_end else 0)
+    if exclusive:
+        entry_id = _shift(entry_id, -1 if is_end else 1)
+    return entry_id
+
+
+def _write_entries(builder, entries):
+    builder.array(len(entries))
+    for entry_id, fields in entries:
+        builder.array(2).bulk_string(format_id(entry_id)).array_bulk_strings(fields)
+    return builder
+
+
+def _range(ctx, args, reverse):
+    count = None
+    if len(args) == 5 and args[3].upper() == b"COUNT":
+        count = parse_int(args[4])
+    elif len(args) != 3:
+        raise RedisError(errors.SYNTAX)
+    low, high = (args[2], args[1]) if reverse else (args[1], args[2])
+    start, end = _range_bound(low, False), _range_bound(high, True)
+    stream = ctx.db.read(args[0], Stream)
+    entries = []
+    if stream is not None and (count is None or count > 0):
+        entries = stream.range(start, end, count, reverse)
+    return _write_entries(RespBuilder(), entries).build()
+
+
+@command("xrange", -4)
+def xrange(ctx, args):
+    return _range(ctx, args, False)
+
+
+@command("xrevrange", -4)
+def xrevrange(ctx, args):
+    return _range(ctx, args, True)

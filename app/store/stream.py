@@ -85,3 +85,17 @@ class Stream:
         low = bisect.bisect_right(self.entries, entry_id, key=_entry_id)
         selected = self.entries[low:]
         return selected if count is None else selected[:count]
+
+    def delete(self, ids):
+        wanted = set(ids)
+        kept = [entry for entry in self.entries if entry[0] not in wanted]
+        removed = len(self.entries) - len(kept)
+        self.entries = kept
+        return removed
+
+    def trim(self, max_length):
+        excess = len(self.entries) - max_length
+        if excess <= 0:
+            return 0
+        del self.entries[:excess]
+        return excess

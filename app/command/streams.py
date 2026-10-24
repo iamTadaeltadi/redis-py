@@ -108,3 +108,27 @@ def xrange(ctx, args):
 @command("xrevrange", -4)
 def xrevrange(ctx, args):
     return _range(ctx, args, True)
+
+
+@command("xlen", 2)
+def xlen(ctx, args):
+    stream = ctx.db.read(args[0], Stream)
+    return integer(0 if stream is None else len(stream))
+
+
+@command("xdel", -3, write=True)
+def xdel(ctx, args):
+    ids = [parse_id(raw) for raw in args[1:]]
+    stream = ctx.db.edit(args[0], Stream)
+    return integer(0 if stream is None else stream.delete(ids))
+
+
+@command("xtrim", -4, write=True)
+def xtrim(ctx, args):
+    if args[1].upper() != b"MAXLEN":
+        raise RedisError(errors.SYNTAX)
+    threshold, index = _max_length(args, 2)
+    if index != len(args):
+        raise RedisError(errors.SYNTAX)
+    stream = ctx.db.edit(args[0], Stream)
+    return integer(0 if stream is None else stream.trim(threshold))

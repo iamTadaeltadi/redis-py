@@ -132,3 +132,63 @@ def xtrim(ctx, args):
         raise RedisError(errors.SYNTAX)
     stream = ctx.db.edit(args[0], Stream)
     return integer(0 if stream is None else stream.trim(threshold))
+
+UNBALANCED = (
+    "ERR Unbalanced 'xread' list of streams: "
+    "for each stream key an ID or '$' must be specified."
+)
+
+
+def _parse_xread(args):
+    count = None
+    block = None
+    index = 0
+    while index < len(args):
+        option = args[index].upper()
+        if option == b"COUNT" and index + 1 < len(args):
+            count = parse_int(args[index + 1])
+            index += 2
+        elif option == b"STREAMS":
+            names = args[index + 1:]
+            if not names or len(names) % 2:
+                raise RedisError(UNBALANCED)
+            half = len(names) // 2
+            return count, block, names[:half], names[half:]
+        else:
+            raise RedisError(errors.SYNTAX)
+    raise RedisError(errors.SYNTAX)
+
+
+def _cursors(ctx, keys, specs):
+    cursors = []
+    for key, spec in zip(keys, specs):
+        stream = ctx.db.read(key, Stream)
+        if spec == b"$":
+            cursors.append((0, 0) if stream is None else stream.last_id)
+        else:
+            cursors.append(parse_id(spec))
+    return cursors
+
+
+def _read(ctx, keys, cursors, count):
+    results = []
+    for key, cursor in zip(keys, cursors):
+        stream = ctx.db.read(key, Stream)
+        entries = [] if stream is None else stream.after(cursor, count)
+        if entries:
+            results.append((key, entries))
+    return results
+
+
+@command("xread", -4)
+async def xread(ctx, args):
+    count, block, keys, specs = _parse_xread(args)
+    cursors = _cursors(ctx, keys, specs)
+    while True:
+        results = _read(ctx, keys, cursors, count)
+        if results:
+            builder = RespBuilder().array(len(results))
+            for key, entries in results:
+                _write_entries(builder.array(2).bulk_string(key), entries)
+            return builder.build()
+        return NULL_ARRAY

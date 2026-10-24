@@ -1,3 +1,5 @@
+import time
+
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
@@ -148,6 +150,11 @@ def _parse_xread(args):
         if option == b"COUNT" and index + 1 < len(args):
             count = parse_int(args[index + 1])
             index += 2
+        elif option == b"BLOCK" and index + 1 < len(args):
+            block = parse_int(args[index + 1], "ERR timeout is not an integer or out of range")
+            if block < 0:
+                raise RedisError(errors.NEGATIVE_TIMEOUT)
+            index += 2
         elif option == b"STREAMS":
             names = args[index + 1:]
             if not names or len(names) % 2:
@@ -184,6 +191,7 @@ def _read(ctx, keys, cursors, count):
 async def xread(ctx, args):
     count, block, keys, specs = _parse_xread(args)
     cursors = _cursors(ctx, keys, specs)
+    deadline = time.monotonic() + block / 1000 if block else None
     while True:
         results = _read(ctx, keys, cursors, count)
         if results:
@@ -191,4 +199,10 @@ async def xread(ctx, args):
             for key, entries in results:
                 _write_entries(builder.array(2).bulk_string(key), entries)
             return builder.build()
-        return NULL_ARRAY
+        if block is None or not ctx.can_block:
+            return NULL_ARRAY
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            return NULL_ARRAY
+        if not await ctx.block(keys, remaining):
+            return NULL_ARRAY

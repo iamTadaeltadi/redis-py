@@ -57,9 +57,11 @@ async def run(client, args, deps, persist, mode, transaction=None):
         raise RedisError(errors.EMPTY_COMMAND)
     name = args[0].lower()
     spec = COMMANDS.get(name)
-    if spec is None:
-        raise errors.unknown_command(args[0], args[1:])
-    if not spec.accepts(len(args)):
+    if spec is None or not spec.accepts(len(args)):
+        if client.mode is ClientMode.MULTI:
+            client.queue_failed = True
+        if spec is None:
+            raise errors.unknown_command(args[0], args[1:])
         raise errors.wrong_args(name.decode())
     if client.mode is ClientMode.MULTI and name not in TRANSACTION_CONTROL:
         return queue_command(client, args)

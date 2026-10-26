@@ -22,8 +22,11 @@ async def exec_(ctx, args):
         raise RedisError(errors.EXEC_WITHOUT_MULTI)
     client.mode = ClientMode.NORMAL
     queued, client.queue = client.queue, []
+    failed, client.queue_failed = client.queue_failed, False
     changed = ctx.db.has_watched_changed(client)
     ctx.db.unwatch(client)
+    if failed:
+        raise RedisError(errors.EXEC_ABORT)
     if changed:
         return NULL_ARRAY
     transaction = []
@@ -44,6 +47,7 @@ def discard(ctx, args):
         raise RedisError(errors.DISCARD_WITHOUT_MULTI)
     client.mode = ClientMode.NORMAL
     client.queue = []
+    client.queue_failed = False
     ctx.db.unwatch(client)
     return OK
 

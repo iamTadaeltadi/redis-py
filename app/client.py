@@ -23,6 +23,7 @@ class Client:
         self.closed = False
         self.blocked = False
         self.task = None
+        self.queue_failed = False
 
     @property
     def address(self):

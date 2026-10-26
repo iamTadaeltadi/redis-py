@@ -9,6 +9,10 @@ INDEX_OUT_OF_RANGE = "ERR index out of range"
 NEGATIVE_COUNT = "ERR value is out of range, must be positive"
 TIMEOUT_NOT_FLOAT = "ERR timeout is not a float or out of range"
 NEGATIVE_TIMEOUT = "ERR timeout is negative"
+EXEC_WITHOUT_MULTI = "ERR EXEC without MULTI"
+DISCARD_WITHOUT_MULTI = "ERR DISCARD without MULTI"
+MULTI_NESTED = "ERR MULTI calls can not be nested"
+SUBSCRIBE_INSIDE_MULTI = "ERR SUBSCRIBE is not allowed inside MULTI"
 
 
 class RedisError(Exception):

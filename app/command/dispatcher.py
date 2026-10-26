@@ -3,10 +3,12 @@ from dataclasses import dataclass
 from enum import Enum
 
 from app import errors
+from app.client import ClientMode
 from app.command.registry import COMMANDS
 from app.config import Config
 from app.database import Database
 from app.errors import RedisError
+from app.resp.response import QUEUED
 from app.store import Store
 
 
@@ -42,6 +44,12 @@ class Context:
             return await self.store.wait(keys, timeout)
         finally:
             self.client.blocked = False
+TRANSACTION_CONTROL = frozenset([b"multi", b"exec", b"discard", b"watch", b"quit"])
+
+
+def queue_command(client, args):
+    client.queue.append(list(args))
+    return QUEUED
 
 
 async def run(client, args, deps, persist, mode, transaction=None):
@@ -53,6 +61,8 @@ async def run(client, args, deps, persist, mode, transaction=None):
         raise errors.unknown_command(args[0], args[1:])
     if not spec.accepts(len(args)):
         raise errors.wrong_args(name.decode())
+    if client.mode is ClientMode.MULTI and name not in TRANSACTION_CONTROL:
+        return queue_command(client, args)
     ctx = Context(client, deps, mode, transaction)
     result = spec.handler(ctx, args[1:])
     if inspect.isawaitable(result):

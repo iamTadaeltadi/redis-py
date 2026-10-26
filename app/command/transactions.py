@@ -1,0 +1,42 @@
+from app import errors
+from app.client import ClientMode
+from app.command.dispatcher import run
+from app.command.registry import command
+from app.errors import RedisError
+from app.resp.response import OK, RespBuilder, error
+
+
+@command("multi", 1)
+def multi(ctx, args):
+    if ctx.client.mode is ClientMode.MULTI:
+        raise RedisError(errors.MULTI_NESTED)
+    ctx.client.mode = ClientMode.MULTI
+    return OK
+
+
+@command("exec", 1)
+async def exec_(ctx, args):
+    client = ctx.client
+    if client.mode is not ClientMode.MULTI:
+        raise RedisError(errors.EXEC_WITHOUT_MULTI)
+    client.mode = ClientMode.NORMAL
+    queued, client.queue = client.queue, []
+    transaction = []
+    results = []
+    for queued_args in queued:
+        try:
+            reply = await run(client, queued_args, ctx.deps, False, ctx.mode, transaction)
+        except RedisError as exc:
+            reply = error(exc.message)
+        results.append(reply or b"")
+    return RespBuilder().array_bytes(results).build()
+
+
+@command("discard", 1)
+def discard(ctx, args):
+    client = ctx.client
+    if client.mode is not ClientMode.MULTI:
+        raise RedisError(errors.DISCARD_WITHOUT_MULTI)
+    client.mode = ClientMode.NORMAL
+    client.queue = []
+    return OK

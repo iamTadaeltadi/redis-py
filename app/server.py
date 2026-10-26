@@ -118,4 +118,5 @@ class Server:
 
     def _disconnect(self, client):
         self._clients.discard(client)
+        self.deps.db.unwatch(client)
         client.close()

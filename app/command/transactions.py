@@ -3,6 +3,7 @@ from app.client import ClientMode
 from app.command.dispatcher import run
 from app.command.registry import command
 from app.errors import RedisError
+from app.resp.response import NULL_ARRAY
 from app.resp.response import OK, RespBuilder, error
 
 
@@ -21,6 +22,10 @@ async def exec_(ctx, args):
         raise RedisError(errors.EXEC_WITHOUT_MULTI)
     client.mode = ClientMode.NORMAL
     queued, client.queue = client.queue, []
+    changed = ctx.db.has_watched_changed(client)
+    ctx.db.unwatch(client)
+    if changed:
+        return NULL_ARRAY
     transaction = []
     results = []
     for queued_args in queued:
@@ -39,4 +44,19 @@ def discard(ctx, args):
         raise RedisError(errors.DISCARD_WITHOUT_MULTI)
     client.mode = ClientMode.NORMAL
     client.queue = []
+    ctx.db.unwatch(client)
+    return OK
+
+
+@command("watch", -2)
+def watch(ctx, args):
+    if ctx.client.mode is ClientMode.MULTI:
+        raise RedisError(errors.WATCH_INSIDE_MULTI)
+    ctx.db.watch(ctx.client, args)
+    return OK
+
+
+@command("unwatch", 1)
+def unwatch(ctx, args):
+    ctx.db.unwatch(ctx.client)
     return OK

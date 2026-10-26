@@ -13,6 +13,7 @@ EXEC_WITHOUT_MULTI = "ERR EXEC without MULTI"
 DISCARD_WITHOUT_MULTI = "ERR DISCARD without MULTI"
 MULTI_NESTED = "ERR MULTI calls can not be nested"
 SUBSCRIBE_INSIDE_MULTI = "ERR SUBSCRIBE is not allowed inside MULTI"
+WATCH_INSIDE_MULTI = "ERR WATCH inside MULTI is not allowed"
 
 
 class RedisError(Exception):

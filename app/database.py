@@ -29,3 +29,21 @@ class Database:
         entry = self.store.get(key)
         if entry is not None and len(entry.value) == 0:
             self.store.delete(key)
+
+    def watch(self, client, keys):
+        for key in keys:
+            if key not in client.watch:
+                self.store.get(key)
+                client.watch[key] = self.store.watch(key)
+
+    def unwatch(self, client):
+        for key in client.watch:
+            self.store.unwatch(key)
+        client.watch.clear()
+
+    def has_watched_changed(self, client):
+        for key, version in client.watch.items():
+            self.store.get(key)
+            if self.store.version(key) != version:
+                return True
+        return False

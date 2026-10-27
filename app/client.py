@@ -24,6 +24,8 @@ class Client:
         self.blocked = False
         self.task = None
         self.queue_failed = False
+        self.channels = set()
+        self.patterns = set()
 
     @property
     def address(self):

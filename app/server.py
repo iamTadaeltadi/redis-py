@@ -6,6 +6,7 @@ from app.command import Deps, execute
 from app.config import Config
 from app.database import Database
 from app.errors import QuitSignal, RedisError
+from app.pubsub import PubSub
 from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import OK, error
 from app.store import Store
@@ -19,6 +20,7 @@ def build_deps(config=None):
     config = config or Config()
     store = Store()
     deps = Deps(store=store, db=Database(store), config=config)
+    deps.pubsub = PubSub()
     return deps
 
 
@@ -119,4 +121,5 @@ class Server:
     def _disconnect(self, client):
         self._clients.discard(client)
         self.deps.db.unwatch(client)
+        self.deps.pubsub.remove_client(client)
         client.close()

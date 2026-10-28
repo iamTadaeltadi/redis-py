@@ -8,6 +8,7 @@ from app.command.registry import COMMANDS
 from app.config import Config
 from app.database import Database
 from app.errors import RedisError
+from app.pubsub import PubSub
 from app.resp.response import QUEUED
 from app.store import Store
 
@@ -23,6 +24,7 @@ class Deps:
     store: Store
     db: Database
     config: Config = None
+    pubsub: PubSub = None
 
 
 class Context:

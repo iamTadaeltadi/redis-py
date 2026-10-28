@@ -11,3 +11,4 @@ from app.command import bits
 from app.command import geo
 from app.command import streams
 from app.command import transactions
+from app.command import pubsub

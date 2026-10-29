@@ -43,3 +43,14 @@ def unsubscribe(ctx, args):
 @command("publish", 3)
 def publish(ctx, args):
     return integer(ctx.deps.pubsub.publish(args[0], args[1]))
+
+
+@command("psubscribe", -2)
+def psubscribe(ctx, args):
+    return _change(ctx, b"psubscribe", args, ctx.deps.pubsub.psubscribe)
+
+
+@command("punsubscribe", -1)
+def punsubscribe(ctx, args):
+    names = args or sorted(ctx.client.patterns)
+    return _change(ctx, b"punsubscribe", names, ctx.deps.pubsub.punsubscribe)

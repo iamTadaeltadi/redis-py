@@ -39,5 +39,12 @@ def unknown_command(name, args):
     )
 
 
+def subscribe_context(name):
+    return RedisError(
+        "ERR Can't execute '%s': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET "
+        "are allowed in this context" % name.decode("utf-8", "replace")
+    )
+
+
 def invalid_lon_lat(longitude, latitude):
     return RedisError("ERR invalid longitude,latitude pair %f,%f" % (longitude, latitude))

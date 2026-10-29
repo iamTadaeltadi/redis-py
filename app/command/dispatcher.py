@@ -46,6 +46,8 @@ class Context:
             return await self.store.wait(keys, timeout)
         finally:
             self.client.blocked = False
+PUBSUB_COMMANDS = frozenset([b"subscribe", b"unsubscribe", b"psubscribe", b"punsubscribe"])
+SUBSCRIBE_ALLOWED = PUBSUB_COMMANDS | frozenset([b"ping", b"quit"])
 TRANSACTION_CONTROL = frozenset([b"multi", b"exec", b"discard", b"watch", b"quit"])
 
 
@@ -65,7 +67,11 @@ async def run(client, args, deps, persist, mode, transaction=None):
         if spec is None:
             raise errors.unknown_command(args[0], args[1:])
         raise errors.wrong_args(name.decode())
+    if client.mode is ClientMode.SUBSCRIBE and name not in SUBSCRIBE_ALLOWED:
+        raise errors.subscribe_context(name)
     if client.mode is ClientMode.MULTI and name not in TRANSACTION_CONTROL:
+        if name in PUBSUB_COMMANDS:
+            raise RedisError(errors.SUBSCRIBE_INSIDE_MULTI)
         return queue_command(client, args)
     ctx = Context(client, deps, mode, transaction)
     result = spec.handler(ctx, args[1:])

@@ -74,3 +74,15 @@ class PubSub:
                 client.write(payload)
                 receivers += 1
         return receivers
+
+    def channels(self, pattern=None):
+        names = sorted(self._channels)
+        if pattern is None:
+            return names
+        return [name for name in names if glob_match(pattern, name)]
+
+    def subscribers(self, channel):
+        return len(self._channels.get(channel, ()))
+
+    def pattern_count(self):
+        return len(self._patterns)

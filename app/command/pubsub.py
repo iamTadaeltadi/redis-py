@@ -1,6 +1,10 @@
 from app.client import ClientMode
 from app.command.registry import command
+from app.errors import RedisError
 from app.resp.response import RespBuilder, integer
+from app.resp.response import array
+
+
 def _reply(kind, name, count):
     builder = RespBuilder().array(3).bulk_string(kind)
     if name is None:
@@ -54,3 +58,22 @@ def psubscribe(ctx, args):
 def punsubscribe(ctx, args):
     names = args or sorted(ctx.client.patterns)
     return _change(ctx, b"punsubscribe", names, ctx.deps.pubsub.punsubscribe)
+
+
+@command("pubsub", -2)
+def pubsub_(ctx, args):
+    pubsub = ctx.deps.pubsub
+    action = args[0].upper()
+    if action == b"CHANNELS" and len(args) <= 2:
+        return array(pubsub.channels(args[1] if len(args) == 2 else None))
+    if action == b"NUMSUB":
+        builder = RespBuilder().array(2 * (len(args) - 1))
+        for channel in args[1:]:
+            builder.bulk_string(channel).integer(pubsub.subscribers(channel))
+        return builder.build()
+    if action == b"NUMPAT" and len(args) == 1:
+        return integer(pubsub.pattern_count())
+    raise RedisError(
+        "ERR unknown subcommand or wrong number of arguments for 'PUBSUB %s'"
+        % args[0].decode("utf-8", "replace")
+    )

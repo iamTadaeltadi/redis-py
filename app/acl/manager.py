@@ -23,3 +23,15 @@ class AclManager:
             user = User(username)
             self.users[username] = user
         return user
+
+    def initial_user(self):
+        default = self.default_user
+        if default.enabled and default.has_flag("nopass"):
+            return default
+        return None
+
+    def authenticate(self, username, password):
+        user = self.find_user(username)
+        if user is None or not user.enabled or not user.validate_password(password):
+            return None
+        return user

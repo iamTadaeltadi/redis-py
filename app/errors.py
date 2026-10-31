@@ -15,6 +15,8 @@ MULTI_NESTED = "ERR MULTI calls can not be nested"
 SUBSCRIBE_INSIDE_MULTI = "ERR SUBSCRIBE is not allowed inside MULTI"
 WATCH_INSIDE_MULTI = "ERR WATCH inside MULTI is not allowed"
 EXEC_ABORT = "EXECABORT Transaction discarded because of previous errors."
+WRONG_PASS = "WRONGPASS invalid username-password pair or user is disabled."
+NO_AUTH = "NOAUTH Authentication required."
 
 
 class RedisError(Exception):

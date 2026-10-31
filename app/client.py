@@ -26,6 +26,7 @@ class Client:
         self.queue_failed = False
         self.channels = set()
         self.patterns = set()
+        self.user = None
 
     @property
     def address(self):

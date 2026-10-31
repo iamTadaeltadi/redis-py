@@ -92,6 +92,7 @@ class CommandTestCase(unittest.IsolatedAsyncioTestCase):
 
     def new_client(self):
         client = Client(None, FakeWriter())
+        client.user = self.deps.acl.initial_user()
         return client
 
     async def raw(self, *args, client=None):

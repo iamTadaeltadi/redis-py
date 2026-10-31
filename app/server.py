@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+from app.acl.manager import AclManager
 from app.client import Client
 from app.command import Deps, execute
 from app.config import Config
@@ -21,6 +22,7 @@ def build_deps(config=None):
     store = Store()
     deps = Deps(store=store, db=Database(store), config=config)
     deps.pubsub = PubSub()
+    deps.acl = AclManager()
     return deps
 
 
@@ -70,6 +72,7 @@ class Server:
         client = Client(reader, writer)
         self._clients.add(client)
         client.task = asyncio.current_task()
+        client.user = self.deps.acl.initial_user()
         try:
             await self._serve(client)
         except (ConnectionError, asyncio.CancelledError):

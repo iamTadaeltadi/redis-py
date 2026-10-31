@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from app import errors
+from app.acl.manager import AclManager
 from app.client import ClientMode
 from app.command.registry import COMMANDS
 from app.config import Config
@@ -25,6 +26,7 @@ class Deps:
     db: Database
     config: Config = None
     pubsub: PubSub = None
+    acl: AclManager = None
 
 
 class Context:
@@ -46,6 +48,9 @@ class Context:
             return await self.store.wait(keys, timeout)
         finally:
             self.client.blocked = False
+
+
+NO_AUTH_COMMANDS = frozenset([b"auth", b"hello", b"quit"])
 PUBSUB_COMMANDS = frozenset([b"subscribe", b"unsubscribe", b"psubscribe", b"punsubscribe"])
 SUBSCRIBE_ALLOWED = PUBSUB_COMMANDS | frozenset([b"ping", b"quit"])
 TRANSACTION_CONTROL = frozenset([b"multi", b"exec", b"discard", b"watch", b"quit"])
@@ -67,6 +72,8 @@ async def run(client, args, deps, persist, mode, transaction=None):
         if spec is None:
             raise errors.unknown_command(args[0], args[1:])
         raise errors.wrong_args(name.decode())
+    if mode is ExecutionMode.CLIENT and client.user is None and name not in NO_AUTH_COMMANDS:
+        raise RedisError(errors.NO_AUTH)
     if client.mode is ClientMode.SUBSCRIBE and name not in SUBSCRIBE_ALLOWED:
         raise errors.subscribe_context(name)
     if client.mode is ClientMode.MULTI and name not in TRANSACTION_CONTROL:

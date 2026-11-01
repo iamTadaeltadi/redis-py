@@ -3,6 +3,7 @@ from app.command.registry import command
 from app.errors import RedisError
 from app.resp.response import OK
 from app.resp.response import NULL_ARRAY, RespBuilder, bulk
+from app.resp.response import array, integer
 
 
 def _text(raw):
@@ -61,6 +62,18 @@ def _get_user(ctx, args):
     return builder.build()
 
 
+def _describe(user):
+    parts = ["user", user.username] + user.flags
+    parts += ["#" + password for password in user.passwords]
+    return " ".join(parts + ["~*", "&*", "+@all"])
+
+
+def _delete_users(ctx, args):
+    if len(args) < 2:
+        raise errors.wrong_args("acl|deluser")
+    return integer(sum(1 for name in args[1:] if ctx.deps.acl.delete_user(_text(name))))
+
+
 @command("acl", -2)
 def acl(ctx, args):
     action = args[0].upper()
@@ -71,6 +84,13 @@ def acl(ctx, args):
         return _set_user(ctx, args)
     if action == b"GETUSER":
         return _get_user(ctx, args)
+    if action == b"USERS":
+        return array(sorted(ctx.deps.acl.users))
+    if action == b"LIST":
+        users = ctx.deps.acl.users
+        return array([_describe(users[name]) for name in sorted(users)])
+    if action == b"DELUSER":
+        return _delete_users(ctx, args)
     raise RedisError(
         "ERR unknown subcommand '%s'. Try ACL HELP." % args[0].decode("utf-8", "replace")
     )

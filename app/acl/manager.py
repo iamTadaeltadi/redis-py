@@ -24,6 +24,11 @@ class AclManager:
             self.users[username] = user
         return user
 
+    def delete_user(self, username):
+        if username == DEFAULT_USER:
+            return False
+        return self.users.pop(username, None) is not None
+
     def initial_user(self):
         default = self.default_user
         if default.enabled and default.has_flag("nopass"):

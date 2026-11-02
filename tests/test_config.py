@@ -50,3 +50,6 @@ class ConfigTests(unittest.TestCase):
         ):
             with self.assertRaises(ConfigError):
                 parse(argv)
+
+    def test_parses_requirepass(self):
+        self.assertEqual(parse(["--requirepass", "secret"]).require_pass, "secret")

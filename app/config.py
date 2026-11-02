@@ -30,6 +30,7 @@ class Config:
     replica_of: MasterAddress = None
     replica_id: str = field(default_factory=generate_replica_id)
     aof: AofConfig = field(default_factory=AofConfig)
+    require_pass: str = None
 
     @property
     def is_master(self):
@@ -100,6 +101,8 @@ def parse(argv):
             config.aof.append_file_name = value
         elif option == "--appendfsync":
             config.aof.append_fsync = _parse_fsync(value)
+        elif option == "--requirepass":
+            config.require_pass = value
         else:
             raise ConfigError("unknown argument: %s" % option)
     return config

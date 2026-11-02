@@ -23,6 +23,8 @@ def build_deps(config=None):
     deps = Deps(store=store, db=Database(store), config=config)
     deps.pubsub = PubSub()
     deps.acl = AclManager()
+    if config.require_pass:
+        deps.acl.default_user.set_password(config.require_pass)
     return deps
 
 

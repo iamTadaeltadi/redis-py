@@ -1,6 +1,7 @@
 import struct
 from dataclasses import dataclass
 
+from app.persistence import lzf
 from app.persistence.crc64 import crc64
 
 MAGIC = b"REDIS"
@@ -76,6 +77,13 @@ class Reader:
             return b"%d" % struct.unpack("<h", self.read(2))[0]
         if value == 2:
             return b"%d" % struct.unpack("<i", self.read(4))[0]
+        if value == 3:
+            compressed_length = self.size()
+            original_length = self.size()
+            try:
+                return lzf.decompress(self.read(compressed_length), original_length)
+            except (ValueError, IndexError) as exc:
+                raise RdbError("corrupt LZF string: %s" % exc) from exc
         raise RdbError("unsupported string encoding: %d" % value)
 
 

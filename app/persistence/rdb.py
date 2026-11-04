@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from app.persistence import lzf
 from app.persistence.crc64 import crc64
+from app.store import List, SortedSet
 
 MAGIC = b"REDIS"
 MAX_VERSION = 12
@@ -17,6 +18,11 @@ OPCODE_SELECT_DB = 0xFE
 OPCODE_EOF = 0xFF
 
 TYPE_STRING = 0
+TYPE_LIST = 1
+TYPE_SET = 2
+TYPE_ZSET = 3
+TYPE_HASH = 4
+TYPE_ZSET_2 = 5
 
 
 class RdbError(Exception):
@@ -86,6 +92,16 @@ class Reader:
                 raise RdbError("corrupt LZF string: %s" % exc) from exc
         raise RdbError("unsupported string encoding: %d" % value)
 
+    def double(self):
+        length = self.byte()
+        if length == 255:
+            return float("-inf")
+        if length == 254:
+            return float("inf")
+        if length == 253:
+            return float("nan")
+        return float(self.read(length))
+
 
 def _read_header(reader):
     header = reader.read(9)
@@ -98,9 +114,37 @@ def _read_header(reader):
         raise RdbError("unsupported RDB version: %d" % version)
 
 
+def _read_sorted_set(reader, kind):
+    zset = SortedSet()
+    for _ in range(reader.size()):
+        member = reader.string()
+        if kind == TYPE_ZSET:
+            score = reader.double()
+        else:
+            score = struct.unpack("<d", reader.read(8))[0]
+        zset.list.insert(score, member)
+    return zset
+
+
+def _read_hash(reader):
+    fields = {}
+    for _ in range(reader.size()):
+        field = reader.string()
+        fields[field] = reader.string()
+    return fields
+
+
 def _read_value(reader, kind):
     if kind == TYPE_STRING:
         return reader.string()
+    if kind == TYPE_LIST:
+        return List([reader.string() for _ in range(reader.size())])
+    if kind == TYPE_SET:
+        return {reader.string() for _ in range(reader.size())}
+    if kind == TYPE_HASH:
+        return _read_hash(reader)
+    if kind in (TYPE_ZSET, TYPE_ZSET_2):
+        return _read_sorted_set(reader, kind)
     raise RdbError("unsupported value type: 0x%02X" % kind)
 
 

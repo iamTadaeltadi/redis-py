@@ -6,6 +6,7 @@ from app.persistence.crc64 import crc64
 from app.store import List, SortedSet
 
 MAGIC = b"REDIS"
+VERSION = b"0011"
 MAX_VERSION = 12
 
 OPCODE_IDLE = 0xF8
@@ -188,3 +189,66 @@ def decode(data):
             expires_at = None
     _verify_checksum(data, reader)
     return entries
+
+
+def _length(value):
+    if value < 1 << 6:
+        return bytes([value])
+    if value < 1 << 14:
+        return bytes([0x40 | (value >> 8), value & 0xFF])
+    if value < 1 << 32:
+        return b"\x80" + struct.pack(">I", value)
+    return b"\x81" + struct.pack(">Q", value)
+
+
+def _string(data):
+    return _length(len(data)) + data
+
+
+def _encode_value(value):
+    if isinstance(value, bytes):
+        return TYPE_STRING, _string(value)
+    if isinstance(value, List):
+        return TYPE_LIST, _length(len(value)) + b"".join(_string(item) for item in value)
+    if isinstance(value, set):
+        return TYPE_SET, _length(len(value)) + b"".join(_string(item) for item in sorted(value))
+    if isinstance(value, dict):
+        body = b"".join(_string(field) + _string(item) for field, item in value.items())
+        return TYPE_HASH, _length(len(value)) + body
+    if isinstance(value, SortedSet):
+        body = b"".join(
+            _string(member) + struct.pack("<d", score) for member, score in value.list
+        )
+        return TYPE_ZSET_2, _length(len(value)) + body
+    return None
+
+
+def encode(store):
+    records = []
+    expiring = 0
+    for key in store.keys():
+        entry = store.get(key)
+        encoded = _encode_value(entry.value)
+        if encoded is None:
+            continue
+        record = bytearray()
+        if entry.expires_at is not None:
+            record.append(OPCODE_EXPIRE_MS)
+            record += struct.pack("<Q", entry.expires_at)
+            expiring += 1
+        record.append(encoded[0])
+        record += _string(key) + encoded[1]
+        records.append(record)
+    body = bytearray(MAGIC + VERSION)
+    body.append(OPCODE_AUX)
+    body += _string(b"redis-ver") + _string(b"7.4.0")
+    if records:
+        body.append(OPCODE_SELECT_DB)
+        body += _length(0)
+        body.append(OPCODE_RESIZE_DB)
+        body += _length(len(records)) + _length(expiring)
+        for record in records:
+            body += record
+    body.append(OPCODE_EOF)
+    body += struct.pack("<Q", crc64(bytes(body)))
+    return bytes(body)

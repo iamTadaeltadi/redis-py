@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 
 from app.acl.manager import AclManager
 from app.client import Client
@@ -7,6 +8,7 @@ from app.command import Deps, execute
 from app.config import Config
 from app.database import Database
 from app.errors import QuitSignal, RedisError
+from app.persistence import rdb
 from app.pubsub import PubSub
 from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import OK, error
@@ -41,6 +43,7 @@ class Server:
         return self._server.sockets[0].getsockname()[1]
 
     async def start(self):
+        self._load_snapshot()
         self._server = await asyncio.start_server(
             self._handle, self.config.bind, self.config.port, limit=READ_LIMIT
         )
@@ -64,6 +67,20 @@ class Server:
                 await asyncio.wait_for(self._server.wait_closed(), 2)
             except asyncio.TimeoutError:
                 pass
+
+    def _load_snapshot(self):
+        if self.config.is_replica:
+            return
+        path = os.path.join(self.config.dir, self.config.db_filename)
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except FileNotFoundError:
+            return
+        entries = rdb.decode(data)
+        for entry in entries:
+            self.deps.store.set(entry.key, entry.value, entry.expires_at)
+        log.info("loaded %d keys from %s", len(entries), path)
 
     async def _expire_loop(self):
         while True:

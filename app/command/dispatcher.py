@@ -11,6 +11,7 @@ from app.database import Database
 from app.errors import RedisError
 from app.pubsub import PubSub
 from app.resp.response import QUEUED
+from app.stats import Stats
 from app.store import Store
 
 
@@ -27,6 +28,7 @@ class Deps:
     config: Config = None
     pubsub: PubSub = None
     acl: AclManager = None
+    stats: Stats = None
 
 
 class Context:
@@ -88,4 +90,5 @@ async def run(client, args, deps, persist, mode, transaction=None):
 
 
 async def execute(client, args, deps):
+    deps.stats.commands += 1
     return await run(client, args, deps, True, ExecutionMode.CLIENT)

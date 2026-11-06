@@ -12,6 +12,7 @@ from app.persistence import rdb
 from app.pubsub import PubSub
 from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import OK, error
+from app.stats import Stats
 from app.store import Store
 
 log = logging.getLogger("redis")
@@ -27,6 +28,7 @@ def build_deps(config=None):
     deps.acl = AclManager()
     if config.require_pass:
         deps.acl.default_user.set_password(config.require_pass)
+    deps.stats = Stats()
     return deps
 
 
@@ -92,6 +94,8 @@ class Server:
         self._clients.add(client)
         client.task = asyncio.current_task()
         client.user = self.deps.acl.initial_user()
+        self.deps.stats.connections += 1
+        self.deps.stats.clients += 1
         try:
             await self._serve(client)
         except (ConnectionError, asyncio.CancelledError):
@@ -142,6 +146,7 @@ class Server:
 
     def _disconnect(self, client):
         self._clients.discard(client)
+        self.deps.stats.clients -= 1
         self.deps.db.unwatch(client)
         self.deps.pubsub.remove_client(client)
         client.close()

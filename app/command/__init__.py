@@ -13,3 +13,4 @@ from app.command import streams
 from app.command import transactions
 from app.command import pubsub
 from app.command import auth
+from app.command import persistence

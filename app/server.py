@@ -6,6 +6,7 @@ from app.acl.manager import AclManager
 from app.aof import aof
 from app.client import Client
 from app.command import Deps, execute
+from app.command import replay
 from app.config import Config
 from app.database import Database
 from app.errors import QuitSignal, RedisError
@@ -48,6 +49,8 @@ class Server:
     async def start(self):
         if self.config.aof.append_only:
             aof.initialize(self.config)
+            applied = await replay(aof.read_all(self.config), self.deps)
+            log.info("replayed %d commands from the append only file", applied)
             self.deps.aof = aof.open_aof(self.config)
         else:
             self._load_snapshot()

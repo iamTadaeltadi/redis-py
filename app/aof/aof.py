@@ -56,3 +56,8 @@ def open_aof(config):
     if not config.aof.append_only:
         return None
     return Aof(config, open(active_path(config), "ab"))
+
+
+def read_all(config):
+    with open(active_path(config), "rb") as handle:
+        return handle.read()

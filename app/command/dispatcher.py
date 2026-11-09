@@ -1,10 +1,13 @@
+import asyncio
 import inspect
+import logging
 from dataclasses import dataclass
 from enum import Enum
 
 from app import errors
 from app.acl.manager import AclManager
 from app.aof.aof import Aof
+from app.client import Client
 from app.client import ClientMode
 from app.command.registry import COMMANDS
 from app.config import Config
@@ -12,9 +15,12 @@ from app.database import Database
 from app.errors import RedisError
 from app.propagation import persist_and_propagate
 from app.pubsub import PubSub
+from app.resp.parser import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import QUEUED
 from app.stats import Stats
 from app.store import Store
+
+log = logging.getLogger("redis")
 
 
 class ExecutionMode(Enum):
@@ -101,3 +107,29 @@ async def run(client, args, deps, persist, mode, transaction=None):
 async def execute(client, args, deps):
     deps.stats.commands += 1
     return await run(client, args, deps, True, ExecutionMode.CLIENT)
+
+
+async def replay(data, deps):
+    reader = asyncio.StreamReader(limit=1 << 26)
+    reader.feed_data(data)
+    reader.feed_eof()
+    parser = Parser(reader)
+    client = Client()
+    applied = 0
+    while True:
+        try:
+            args = await parser.parse()
+        except ConnectionClosed:
+            break
+        except ProtocolError as exc:
+            log.warning("stopping AOF replay after error: %s", exc)
+            break
+        if not args:
+            continue
+        try:
+            await run(client, args, deps, False, ExecutionMode.LOADING)
+        except RedisError as exc:
+            log.warning("stopping AOF replay at %r: %s", args[0], exc.message)
+            break
+        applied += 1
+    return applied

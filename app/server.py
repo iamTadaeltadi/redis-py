@@ -3,6 +3,7 @@ import logging
 import os
 
 from app.acl.manager import AclManager
+from app.aof import aof
 from app.client import Client
 from app.command import Deps, execute
 from app.config import Config
@@ -45,7 +46,11 @@ class Server:
         return self._server.sockets[0].getsockname()[1]
 
     async def start(self):
-        self._load_snapshot()
+        if self.config.aof.append_only:
+            aof.initialize(self.config)
+            self.deps.aof = aof.open_aof(self.config)
+        else:
+            self._load_snapshot()
         self._server = await asyncio.start_server(
             self._handle, self.config.bind, self.config.port, limit=READ_LIMIT
         )
@@ -69,6 +74,9 @@ class Server:
                 await asyncio.wait_for(self._server.wait_closed(), 2)
             except asyncio.TimeoutError:
                 pass
+        if self.deps.aof is not None:
+            self.deps.aof.close()
+            self.deps.aof = None
 
     def _load_snapshot(self):
         if self.config.is_replica:

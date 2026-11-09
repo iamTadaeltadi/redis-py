@@ -4,11 +4,13 @@ from enum import Enum
 
 from app import errors
 from app.acl.manager import AclManager
+from app.aof.aof import Aof
 from app.client import ClientMode
 from app.command.registry import COMMANDS
 from app.config import Config
 from app.database import Database
 from app.errors import RedisError
+from app.propagation import persist_and_propagate
 from app.pubsub import PubSub
 from app.resp.response import QUEUED
 from app.stats import Stats
@@ -28,6 +30,7 @@ class Deps:
     config: Config = None
     pubsub: PubSub = None
     acl: AclManager = None
+    aof: Aof = None
     stats: Stats = None
 
 
@@ -86,6 +89,12 @@ async def run(client, args, deps, persist, mode, transaction=None):
     result = spec.handler(ctx, args[1:])
     if inspect.isawaitable(result):
         result = await result
+    if spec.write:
+        commands = [args]
+        if persist:
+            persist_and_propagate(deps, client, commands)
+        elif transaction is not None:
+            transaction.extend(commands)
     return result
 
 

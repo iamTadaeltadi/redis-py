@@ -1,8 +1,10 @@
 from app import errors
 from app.client import ClientMode
+from app.command.dispatcher import ExecutionMode
 from app.command.dispatcher import run
 from app.command.registry import command
 from app.errors import RedisError
+from app.propagation import persist_and_propagate
 from app.resp.response import NULL_ARRAY
 from app.resp.response import OK, RespBuilder, error
 
@@ -37,6 +39,8 @@ async def exec_(ctx, args):
         except RedisError as exc:
             reply = error(exc.message)
         results.append(reply or b"")
+    if transaction and ctx.mode is ExecutionMode.CLIENT:
+        persist_and_propagate(ctx.deps, client, [[b"MULTI"]] + transaction + [[b"EXEC"]])
     return RespBuilder().array_bytes(results).build()
 
 

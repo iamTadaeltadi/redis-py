@@ -58,6 +58,7 @@ class Server:
             self._handle, self.config.bind, self.config.port, limit=READ_LIMIT
         )
         self._tasks.append(asyncio.create_task(self._expire_loop()))
+        self._tasks.append(asyncio.create_task(self._fsync_loop()))
         log.info("listening on %s:%d", self.config.bind, self.port)
 
     async def serve_forever(self):
@@ -99,6 +100,12 @@ class Server:
         while True:
             await asyncio.sleep(0.1)
             self.deps.store.expire_cycle()
+
+    async def _fsync_loop(self):
+        while True:
+            await asyncio.sleep(1)
+            if self.deps.aof is not None and self.config.aof.append_fsync == "everysec":
+                self.deps.aof.sync()
 
     async def _handle(self, reader, writer):
         client = Client(reader, writer)

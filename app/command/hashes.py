@@ -102,6 +102,7 @@ def hincrbyfloat(ctx, args):
         raise RedisError("ERR increment would produce NaN or Infinity")
     encoded = format_float(value)
     ctx.db.edit(args[0], dict, create=True)[args[1]] = encoded
+    ctx.rewrite([b"HSET", args[0], args[1], encoded])
     return bulk(encoded)
 
 

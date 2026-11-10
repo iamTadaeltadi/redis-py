@@ -61,6 +61,13 @@ def _parse_set_options(args):
     return options
 
 
+def _absolute_set(key, value, expires_at):
+    rewritten = [b"SET", key, value]
+    if expires_at is not None:
+        rewritten += [b"PXAT", b"%d" % expires_at]
+    return rewritten
+
+
 @command("get", 2)
 def get(ctx, args):
     return bulk(ctx.db.read(args[0], bytes))
@@ -73,11 +80,13 @@ def set_(ctx, args):
     old = ctx.db.read(key, bytes) if options.get else None
     entry = ctx.store.get(key)
     if (options.nx and entry is not None) or (options.xx and entry is None):
+        ctx.rewrite()
         return bulk(old) if options.get else NULL_BULK
     expires_at = options.expires_at
     if options.keep_ttl and entry is not None:
         expires_at = entry.expires_at
     ctx.store.set(key, value, expires_at)
+    ctx.rewrite(_absolute_set(key, value, expires_at))
     return bulk(old) if options.get else OK
 
 
@@ -118,6 +127,7 @@ def incrbyfloat(ctx, args):
         raise RedisError("ERR increment would produce NaN or Infinity")
     encoded = format_float(value)
     ctx.store.update(args[0], encoded)
+    ctx.rewrite([b"SET", args[0], encoded, b"KEEPTTL"])
     return bulk(encoded)
 
 
@@ -177,6 +187,7 @@ def _set_with_ttl(ctx, args, unit, name):
         raise RedisError("ERR invalid expire time in '%s' command" % name)
     expires_at = now_ms() + ttl * unit
     ctx.store.set(args[0], args[2], expires_at)
+    ctx.rewrite(_absolute_set(args[0], args[2], expires_at))
     return OK
 
 
@@ -218,13 +229,16 @@ def getex(ctx, args):
         expires_at = _expiry(option, args[2], "getex")
     elif len(args) != 1:
         raise RedisError(errors.SYNTAX)
+    ctx.rewrite()
     if value is None:
         return NULL_BULK
     entry = ctx.store.get(key)
     if persist:
         entry.expires_at = None
+        ctx.rewrite([b"PERSIST", key])
     elif expires_at is not None:
         entry.expires_at = expires_at
+        ctx.rewrite([b"PEXPIREAT", key, b"%d" % expires_at])
     return bulk(value)
 
 

@@ -40,6 +40,7 @@ def xadd(ctx, args):
         raise errors.wrong_args("xadd")
     existing = ctx.db.read(key, Stream)
     if existing is None and not create:
+        ctx.rewrite()
         return NULL_BULK
     stream = existing or Stream()
     entry_id = stream.add(args[index], fields)
@@ -47,8 +48,11 @@ def xadd(ctx, args):
         ctx.store.set(key, stream)
     else:
         ctx.store.touch(key)
+    rewritten = [[b"XADD", key, format_id(entry_id)] + fields]
     if threshold is not None:
         stream.trim(threshold)
+        rewritten.append([b"XTRIM", key, b"MAXLEN", b"%d" % threshold])
+    ctx.rewrite(*rewritten)
     ctx.store.notify(key)
     return bulk(format_id(entry_id))
 

@@ -91,7 +91,9 @@ async def _blocking_pop(ctx, args, left):
                 continue
             value = (values.lpop() if left else values.rpop())[0]
             ctx.db.prune(key)
+            ctx.rewrite([b"LPOP" if left else b"RPOP", key])
             return array([key, value])
+        ctx.rewrite()
         if not ctx.can_block:
             return NULL_ARRAY
         remaining = None if deadline is None else deadline - time.monotonic()

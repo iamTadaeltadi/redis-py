@@ -43,9 +43,11 @@ def _apply_expiry(ctx, key, when, flags):
         return 0
     if when <= now_ms():
         ctx.store.delete(key)
+        ctx.rewrite([b"DEL", key])
         return 1
     entry.expires_at = when
     ctx.store.touch(key)
+    ctx.rewrite([b"PEXPIREAT", key, b"%d" % when])
     return 1
 
 
@@ -57,6 +59,7 @@ def _expire(ctx, args, unit, absolute):
     if b"NX" in flags and len(flags) > 1:
         raise RedisError("ERR NX and XX, GT or LT options at the same time are not compatible")
     when = amount * unit + (0 if absolute else now_ms())
+    ctx.rewrite()
     return integer(_apply_expiry(ctx, args[0], when, flags))
 
 

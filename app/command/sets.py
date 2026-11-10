@@ -64,12 +64,15 @@ def spop(ctx, args):
     if count is not None and count < 0:
         raise RedisError(errors.NEGATIVE_COUNT)
     members = ctx.db.edit(args[0], set)
+    ctx.rewrite()
     if members is None:
         return NULL_BULK if count is None else array([])
     amount = 1 if count is None else min(count, len(members))
     chosen = random.sample(sorted(members), amount)
     members.difference_update(chosen)
     ctx.db.prune(args[0])
+    if chosen:
+        ctx.rewrite([b"SREM", args[0]] + chosen)
     if count is None:
         return bulk(chosen[0])
     return array(chosen)

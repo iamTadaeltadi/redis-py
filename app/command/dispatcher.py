@@ -48,6 +48,7 @@ class Context:
         self.transaction = transaction
         self.store = deps.store
         self.db = deps.db
+        self.propagation = None
 
     @property
     def can_block(self):
@@ -59,6 +60,9 @@ class Context:
             return await self.store.wait(keys, timeout)
         finally:
             self.client.blocked = False
+
+    def rewrite(self, *commands):
+        self.propagation = list(commands)
 
 
 NO_AUTH_COMMANDS = frozenset([b"auth", b"hello", b"quit"])
@@ -96,7 +100,7 @@ async def run(client, args, deps, persist, mode, transaction=None):
     if inspect.isawaitable(result):
         result = await result
     if spec.write:
-        commands = [args]
+        commands = [args] if ctx.propagation is None else ctx.propagation
         if persist:
             persist_and_propagate(deps, client, commands)
         elif transaction is not None:

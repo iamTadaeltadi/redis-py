@@ -1,6 +1,11 @@
+import asyncio
+import time
+
 from app import errors
 from app.errors import RedisError
 from app.resp.response import OK
+
+GETACK = b"*3\r\n$8\r\nREPLCONF\r\n$6\r\nGETACK\r\n$1\r\n*\r\n"
 
 
 class ReplicaLink:
@@ -14,6 +19,7 @@ class Master:
         self.config = config
         self.replicas = {}
         self.offset = 0
+        self._ack_event = asyncio.Event()
 
     def _require_master(self):
         if not self.config.is_master:
@@ -37,6 +43,8 @@ class Master:
         if link is None or not raw.isdigit() or int(raw) <= link.ack_offset:
             return
         link.ack_offset = int(raw)
+        self._ack_event.set()
+        self._ack_event = asyncio.Event()
 
     def remove(self, client):
         self.replicas.pop(client, None)
@@ -55,3 +63,25 @@ class Master:
                 del self.replicas[link.client]
                 continue
             link.client.write(payload)
+
+    def _count_acked(self, target):
+        return sum(1 for link in self.replicas.values() if link.ack_offset >= target)
+
+    async def wait(self, client, required, timeout_ms):
+        target = client.write_offset
+        acked = self._count_acked(target)
+        if acked >= required or not self.replicas:
+            return acked
+        self._broadcast(GETACK)
+        deadline = None if timeout_ms == 0 else time.monotonic() + timeout_ms / 1000
+        while True:
+            acked = self._count_acked(target)
+            if acked >= required:
+                return acked
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return acked
+            try:
+                await asyncio.wait_for(self._ack_event.wait(), remaining)
+            except asyncio.TimeoutError:
+                return self._count_acked(target)

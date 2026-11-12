@@ -15,6 +15,7 @@ from app.database import Database
 from app.errors import RedisError
 from app.propagation import persist_and_propagate
 from app.pubsub import PubSub
+from app.replication.master import Master
 from app.resp.parser import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import QUEUED
 from app.stats import Stats
@@ -38,6 +39,7 @@ class Deps:
     acl: AclManager = None
     aof: Aof = None
     stats: Stats = None
+    repl: Master = None
 
 
 class Context:

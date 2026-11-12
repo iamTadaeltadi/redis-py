@@ -16,3 +16,4 @@ from app.command import pubsub
 from app.command import auth
 from app.command import persistence
 from app.command import admin
+from app.command import replication

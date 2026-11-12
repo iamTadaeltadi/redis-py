@@ -17,6 +17,7 @@ WATCH_INSIDE_MULTI = "ERR WATCH inside MULTI is not allowed"
 EXEC_ABORT = "EXECABORT Transaction discarded because of previous errors."
 WRONG_PASS = "WRONGPASS invalid username-password pair or user is disabled."
 NO_AUTH = "NOAUTH Authentication required."
+NOT_MASTER = "ERR PSYNC/REPLCONF is not supported on a replica"
 
 
 class RedisError(Exception):

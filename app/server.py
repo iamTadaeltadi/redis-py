@@ -12,6 +12,7 @@ from app.database import Database
 from app.errors import QuitSignal, RedisError
 from app.persistence import rdb
 from app.pubsub import PubSub
+from app.replication.master import Master
 from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import OK, error
 from app.stats import Stats
@@ -31,6 +32,7 @@ def build_deps(config=None):
     if config.require_pass:
         deps.acl.default_user.set_password(config.require_pass)
     deps.stats = Stats()
+    deps.repl = Master(config)
     return deps
 
 
@@ -167,4 +169,5 @@ class Server:
         self.deps.stats.clients -= 1
         self.deps.db.unwatch(client)
         self.deps.pubsub.remove_client(client)
+        self.deps.repl.remove(client)
         client.close()

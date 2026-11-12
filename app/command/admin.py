@@ -7,9 +7,10 @@ VERSION = "7.4.0"
 def _replication(ctx):
     config = ctx.deps.config
     lines = ["# Replication", "role:%s" % ("master" if config.is_master else "slave")]
+    offset = ctx.deps.repl.offset
     lines.append("connected_slaves:%d" % len(ctx.deps.repl.replicas))
     lines.append("master_replid:%s" % config.replica_id)
-    lines.append("master_repl_offset:0")
+    lines.append("master_repl_offset:%d" % offset)
     return lines
 
 

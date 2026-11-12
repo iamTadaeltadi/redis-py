@@ -40,3 +40,18 @@ class Master:
 
     def remove(self, client):
         self.replicas.pop(client, None)
+
+    def propagate(self, payload, client=None):
+        if not self.config.is_master:
+            return
+        self._broadcast(payload)
+        if client is not None:
+            client.write_offset = self.offset
+
+    def _broadcast(self, payload):
+        self.offset += len(payload)
+        for link in list(self.replicas.values()):
+            if link.client.closed:
+                del self.replicas[link.client]
+                continue
+            link.client.write(payload)

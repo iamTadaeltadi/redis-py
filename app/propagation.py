@@ -12,3 +12,5 @@ def persist_and_propagate(deps, client, commands):
     payload = encode_commands(commands)
     if deps.aof is not None:
         deps.aof.write(payload)
+    if deps.repl is not None:
+        deps.repl.propagate(payload, client)

@@ -8,6 +8,14 @@ def _replication(ctx):
     config = ctx.deps.config
     lines = ["# Replication", "role:%s" % ("master" if config.is_master else "slave")]
     offset = ctx.deps.repl.offset
+    if config.is_replica:
+        replica = ctx.deps.replica
+        lines.append("master_host:%s" % config.replica_of.host)
+        lines.append("master_port:%d" % config.replica_of.port)
+        link_up = replica is not None and replica.connected
+        lines.append("master_link_status:%s" % ("up" if link_up else "down"))
+        if replica is not None:
+            offset = replica.offset
     lines.append("connected_slaves:%d" % len(ctx.deps.repl.replicas))
     lines.append("master_replid:%s" % config.replica_id)
     lines.append("master_repl_offset:%d" % offset)

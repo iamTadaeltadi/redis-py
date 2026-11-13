@@ -13,6 +13,7 @@ from app.errors import QuitSignal, RedisError
 from app.persistence import rdb
 from app.pubsub import PubSub
 from app.replication.master import Master
+from app.replication.replica import Replica
 from app.resp import ConnectionClosed, Parser, ProtocolError
 from app.resp.response import OK, error
 from app.stats import Stats
@@ -61,6 +62,9 @@ class Server:
         )
         self._tasks.append(asyncio.create_task(self._expire_loop()))
         self._tasks.append(asyncio.create_task(self._fsync_loop()))
+        if self.config.is_replica:
+            self.deps.replica = Replica(self.config, self.deps)
+            self._tasks.append(asyncio.create_task(self.deps.replica.run()))
         log.info("listening on %s:%d", self.config.bind, self.port)
 
     async def serve_forever(self):

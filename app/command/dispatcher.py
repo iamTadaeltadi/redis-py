@@ -40,6 +40,7 @@ class Deps:
     aof: Aof = None
     stats: Stats = None
     repl: Master = None
+    replica: object = None
 
 
 class Context:

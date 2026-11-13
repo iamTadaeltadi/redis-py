@@ -1,5 +1,6 @@
 from app.command.registry import COMMANDS, CommandSpec, command
 from app.command.dispatcher import Context, Deps, ExecutionMode, execute, run
+from app.command.dispatcher import execute_replica
 from app.command.dispatcher import replay
 from app.command import connection
 from app.command import strings

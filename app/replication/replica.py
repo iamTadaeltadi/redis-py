@@ -1,6 +1,9 @@
 import asyncio
 import logging
 
+from app.client import Client
+from app.command import execute_replica
+from app.errors import RedisError
 from app.persistence import rdb
 from app.propagation import encode_command
 from app.resp.parser import ERROR_REPLY, SIMPLE_STRING, ConnectionClosed, Parser, ProtocolError
@@ -13,6 +16,10 @@ READ_LIMIT = 1 << 26
 
 class ReplicationError(Exception):
     pass
+
+
+def _is_getack(args):
+    return len(args) >= 2 and args[0].upper() == b"REPLCONF" and args[1].upper() == b"GETACK"
 
 
 class Replica:
@@ -43,6 +50,7 @@ class Replica:
         await self._handshake()
         self.connected = True
         log.info("synchronised with master %s:%d", master.host, master.port)
+        await self._stream()
 
     def _close(self):
         self.connected = False
@@ -82,3 +90,19 @@ class Replica:
         store.clear()
         for entry in rdb.decode(snapshot):
             store.set(entry.key, entry.value, entry.expires_at)
+
+    async def _stream(self):
+        client = Client()
+        while True:
+            before = self._parser.consumed
+            args = await self._parser.parse()
+            consumed = self._parser.consumed - before
+            if args and _is_getack(args):
+                self._writer.write(encode_command([b"REPLCONF", b"ACK", b"%d" % self.offset]))
+                await self._writer.drain()
+            elif args:
+                try:
+                    await execute_replica(client, args, self.deps)
+                except RedisError as exc:
+                    log.warning("replicated command %r failed: %s", args[0], exc.message)
+            self.offset += consumed

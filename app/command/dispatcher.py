@@ -116,6 +116,10 @@ async def execute(client, args, deps):
     return await run(client, args, deps, True, ExecutionMode.CLIENT)
 
 
+async def execute_replica(client, args, deps):
+    return await run(client, args, deps, False, ExecutionMode.REPLICATION)
+
+
 async def replay(data, deps):
     reader = asyncio.StreamReader(limit=1 << 26)
     reader.feed_data(data)

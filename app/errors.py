@@ -18,6 +18,7 @@ EXEC_ABORT = "EXECABORT Transaction discarded because of previous errors."
 WRONG_PASS = "WRONGPASS invalid username-password pair or user is disabled."
 NO_AUTH = "NOAUTH Authentication required."
 NOT_MASTER = "ERR PSYNC/REPLCONF is not supported on a replica"
+READ_ONLY = "READONLY You can't write against a read only replica."
 
 
 class RedisError(Exception):

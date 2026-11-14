@@ -94,6 +94,8 @@ async def run(client, args, deps, persist, mode, transaction=None):
         raise RedisError(errors.NO_AUTH)
     if client.mode is ClientMode.SUBSCRIBE and name not in SUBSCRIBE_ALLOWED:
         raise errors.subscribe_context(name)
+    if spec.write and mode is ExecutionMode.CLIENT and deps.config.is_replica:
+        raise RedisError(errors.READ_ONLY)
     if client.mode is ClientMode.MULTI and name not in TRANSACTION_CONTROL:
         if name in PUBSUB_COMMANDS:
             raise RedisError(errors.SUBSCRIBE_INSIDE_MULTI)

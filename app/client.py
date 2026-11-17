@@ -27,6 +27,7 @@ class Client:
         self.channels = set()
         self.patterns = set()
         self.user = None
+        self.name = b""
 
     @property
     def address(self):

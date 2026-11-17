@@ -2,10 +2,12 @@ import os
 import time
 
 from app.command.registry import command
+from app.command.registry import COMMANDS
 from app.errors import RedisError
 from app.glob import glob_match
 from app.resp.response import bulk
 from app.resp.response import OK, array
+from app.resp.response import RespBuilder, integer
 
 VERSION = "7.4.0"
 
@@ -146,3 +148,26 @@ def config_(ctx, args):
         "ERR unknown subcommand or wrong number of arguments for 'CONFIG %s'"
         % args[0].decode("utf-8", "replace")
     )
+
+
+@command("command", -1)
+def command_(ctx, args):
+    action = args[0].upper() if args else b""
+    if action == b"COUNT":
+        return integer(len(COMMANDS))
+    if action == b"LIST":
+        return array(sorted(COMMANDS))
+    if action == b"DOCS":
+        return RespBuilder().empty_array().build()
+    builder = RespBuilder().array(len(COMMANDS))
+    for name in sorted(COMMANDS):
+        spec = COMMANDS[name]
+        flag = b"write" if spec.write else b"readonly"
+        builder.array(3).bulk_string(name).integer(spec.arity).array_bulk_strings([flag])
+    return builder.build()
+
+
+@command("time", 1)
+def time_(ctx, args):
+    now = time.time()
+    return array([b"%d" % int(now), b"%d" % int((now % 1) * 1000000)])

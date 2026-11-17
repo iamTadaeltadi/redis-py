@@ -33,3 +33,27 @@ class ConnectionTests(CommandTestCase):
         self.assertIn(b"ping", COMMANDS)
         self.assertTrue(COMMANDS[b"echo"].accepts(2))
         self.assertFalse(COMMANDS[b"echo"].accepts(3))
+
+    async def test_select_only_supports_database_zero(self):
+        self.assertEqual(await self.cmd("SELECT", "0"), "OK")
+        self.assertError(await self.cmd("SELECT", "1"), "ERR DB index is out of range")
+
+    async def test_client_name(self):
+        self.assertIsNone(await self.cmd("CLIENT", "GETNAME"))
+        self.assertEqual(await self.cmd("CLIENT", "SETNAME", "worker"), "OK")
+        self.assertEqual(await self.cmd("CLIENT", "GETNAME"), b"worker")
+        self.assertEqual(await self.cmd("CLIENT", "ID"), self.client.id)
+
+    async def test_hello_describes_server(self):
+        reply = await self.cmd("HELLO")
+        self.assertEqual(reply[:2], [b"server", b"redis"])
+        self.assertEqual(reply[reply.index(b"role") + 1], b"master")
+        self.assertError(await self.cmd("HELLO", "3"), "NOPROTO")
+
+    async def test_command_count_matches_registry(self):
+        self.assertEqual(await self.cmd("COMMAND", "COUNT"), len(COMMANDS))
+        self.assertIn(b"get", await self.cmd("COMMAND", "LIST"))
+
+    async def test_time_returns_seconds_and_microseconds(self):
+        seconds, microseconds = await self.cmd("TIME")
+        self.assertTrue(seconds.isdigit() and microseconds.isdigit())

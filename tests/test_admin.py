@@ -15,6 +15,20 @@ class InfoTests(CommandTestCase):
     async def test_unknown_section_is_empty(self):
         self.assertEqual(await self.cmd("INFO", "nonsense"), b"")
 
+    async def test_default_output_lists_every_section(self):
+        text = (await self.cmd("INFO")).decode()
+        for title in ("# Server", "# Clients", "# Persistence", "# Stats", "# Replication", "# Keyspace"):
+            self.assertIn(title, text)
+
+    async def test_keyspace_counts_keys_and_expires(self):
+        await self.cmd("SET", "a", "1")
+        await self.cmd("SET", "b", "2", "EX", "100")
+        self.assertEqual((await self.info("keyspace"))["db0"], "keys=2,expires=1,avg_ttl=0")
+
+    async def test_stats_count_commands(self):
+        await self.cmd("PING")
+        self.assertGreaterEqual(int((await self.info("stats"))["total_commands_processed"]), 2)
+
 
 class ConfigCommandTests(CommandTestCase):
     async def test_get_single_parameter(self):

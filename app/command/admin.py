@@ -1,3 +1,6 @@
+import os
+import time
+
 from app.command.registry import command
 from app.errors import RedisError
 from app.glob import glob_match
@@ -5,6 +8,39 @@ from app.resp.response import bulk
 from app.resp.response import OK, array
 
 VERSION = "7.4.0"
+
+
+def _server(ctx):
+    stats = ctx.deps.stats
+    return [
+        "# Server",
+        "redis_version:%s" % VERSION,
+        "redis_mode:standalone",
+        "process_id:%d" % os.getpid(),
+        "tcp_port:%d" % ctx.deps.config.port,
+        "uptime_in_seconds:%d" % int(time.time() - stats.started_at),
+    ]
+
+
+def _clients(ctx):
+    return ["# Clients", "connected_clients:%d" % ctx.deps.stats.clients]
+
+
+def _persistence(ctx):
+    return [
+        "# Persistence",
+        "aof_enabled:%d" % (1 if ctx.deps.config.aof.append_only else 0),
+        "rdb_last_save_time:%d" % ctx.deps.stats.last_save,
+    ]
+
+
+def _stats(ctx):
+    stats = ctx.deps.stats
+    return [
+        "# Stats",
+        "total_connections_received:%d" % stats.connections,
+        "total_commands_processed:%d" % stats.commands,
+    ]
 
 
 def _replication(ctx):
@@ -25,8 +61,23 @@ def _replication(ctx):
     return lines
 
 
+def _keyspace(ctx):
+    store = ctx.store
+    names = store.keys()
+    lines = ["# Keyspace"]
+    if names:
+        expiring = sum(1 for name in names if store.get(name).expires_at is not None)
+        lines.append("db0:keys=%d,expires=%d,avg_ttl=0" % (len(names), expiring))
+    return lines
+
+
 _SECTIONS = {
+    "server": _server,
+    "clients": _clients,
+    "persistence": _persistence,
+    "stats": _stats,
     "replication": _replication,
+    "keyspace": _keyspace,
 }
 
 

@@ -1,6 +1,7 @@
 import random
 
 from app import errors
+from app.command.connection import database_index
 from app.command.registry import command
 from app.errors import RedisError
 from app.glob import glob_match
@@ -25,6 +26,7 @@ def type_(ctx, args):
     entry = ctx.store.get(args[0])
     return simple("none" if entry is None else type_name(entry.value))
 
+SAME_OBJECT = "ERR source and destination objects are the same"
 _EXPIRE_FLAGS = frozenset([b"NX", b"XX", b"GT", b"LT"])
 
 
@@ -224,17 +226,58 @@ def flushall(ctx, args):
 @command("copy", -3, write=True)
 def copy(ctx, args):
     replace = False
-    for option in args[2:]:
-        if option.upper() != b"REPLACE":
+    target = ctx.store
+    index = 2
+    while index < len(args):
+        option = args[index].upper()
+        if option == b"REPLACE":
+            replace = True
+            index += 1
+        elif option == b"DB" and index + 1 < len(args):
+            target = ctx.deps.stores[database_index(ctx, args[index + 1])]
+            index += 2
+        else:
             raise RedisError(errors.SYNTAX)
-        replace = True
+    if target is ctx.store and args[0] == args[1]:
+        raise RedisError(SAME_OBJECT)
     entry = ctx.store.get(args[0])
     if entry is None:
         return integer(0)
-    if ctx.store.get(args[1]) is not None and not replace:
+    if target.get(args[1]) is not None and not replace:
         return integer(0)
-    ctx.store.set(args[1], copy_value(entry.value), entry.expires_at)
+    target.set(args[1], copy_value(entry.value), entry.expires_at)
+    target.notify(args[1])
     return integer(1)
+
+
+@command("move", 3, write=True)
+def move(ctx, args):
+    target = ctx.deps.stores[database_index(ctx, args[1])]
+    if target is ctx.store:
+        raise RedisError(SAME_OBJECT)
+    entry = ctx.store.get(args[0])
+    if entry is None or target.get(args[0]) is not None:
+        return integer(0)
+    ctx.store.delete(args[0])
+    target.set(args[0], entry.value, entry.expires_at)
+    target.notify(args[0])
+    return integer(1)
+
+
+def _swap_index(ctx, raw, position):
+    index = parse_int(raw, "ERR invalid %s DB index" % position)
+    if not 0 <= index < len(ctx.deps.stores):
+        raise RedisError("ERR DB index is out of range")
+    return index
+
+
+@command("swapdb", 3, write=True)
+def swapdb(ctx, args):
+    first = _swap_index(ctx, args[0], "first")
+    second = _swap_index(ctx, args[1], "second")
+    if first != second:
+        ctx.deps.stores[first].swap(ctx.deps.stores[second])
+    return OK
 
 
 @command("touch", -2)

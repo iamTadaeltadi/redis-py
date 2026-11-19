@@ -129,3 +129,102 @@ class KeyspaceTests(CommandTestCase):
 
     async def test_config_reports_the_database_count(self):
         self.assertEqual(await self.cmd("CONFIG", "GET", "databases"), [b"databases", b"16"])
+
+
+class MoveTests(CommandTestCase):
+    async def test_move_transfers_value_and_expiry(self):
+        await self.cmd("SET", "k", "v", "EX", "100")
+        deadline = self.deps.store.get(b"k").expires_at
+        self.assertEqual(await self.cmd("MOVE", "k", "2"), 1)
+        self.assertIsNone(await self.cmd("GET", "k"))
+        moved = self.deps.stores[2].get(b"k")
+        self.assertEqual((moved.value, moved.expires_at), (b"v", deadline))
+
+    async def test_move_refuses_missing_or_existing_keys(self):
+        self.assertEqual(await self.cmd("MOVE", "ghost", "1"), 0)
+        await self.cmd("SET", "k", "zero")
+        await self.cmd("SELECT", "1")
+        await self.cmd("SET", "k", "one")
+        self.assertEqual(await self.cmd("MOVE", "k", "0"), 0)
+        self.assertEqual(await self.cmd("GET", "k"), b"one")
+
+    async def test_move_validates_the_target(self):
+        await self.cmd("SET", "k", "v")
+        self.assertError(await self.cmd("MOVE", "k", "0"), "ERR source and destination objects")
+        self.assertError(await self.cmd("MOVE", "k", "99"), "ERR DB index is out of range")
+        self.assertError(await self.cmd("MOVE", "k", "x"), "ERR invalid DB index")
+
+    async def test_move_wakes_clients_blocked_on_the_target(self):
+        other = self.new_client()
+        await self.cmd("SELECT", "1", client=other)
+        waiting = asyncio.create_task(self.cmd("BLPOP", "queue", "0", client=other))
+        await asyncio.sleep(0.01)
+        await self.cmd("RPUSH", "queue", "job")
+        await asyncio.sleep(0.01)
+        self.assertFalse(waiting.done())
+        await self.cmd("MOVE", "queue", "1")
+        self.assertEqual(await asyncio.wait_for(waiting, 1), [b"queue", b"job"])
+
+
+class CopyAcrossDatabasesTests(CommandTestCase):
+    async def test_copy_to_another_database(self):
+        await self.cmd("RPUSH", "list", "a", "b")
+        self.assertEqual(await self.cmd("COPY", "list", "list", "DB", "1"), 1)
+        await self.cmd("RPUSH", "list", "c")
+        await self.cmd("SELECT", "1")
+        self.assertEqual(await self.cmd("LRANGE", "list", "0", "-1"), [b"a", b"b"])
+
+    async def test_copy_respects_replace_in_the_target(self):
+        await self.cmd("SET", "k", "new")
+        await self.cmd("SELECT", "1")
+        await self.cmd("SET", "k", "old")
+        await self.cmd("SELECT", "0")
+        self.assertEqual(await self.cmd("COPY", "k", "k", "DB", "1"), 0)
+        self.assertEqual(await self.cmd("COPY", "k", "k", "REPLACE", "DB", "1"), 1)
+        self.assertEqual(self.deps.stores[1].get(b"k").value, b"new")
+
+    async def test_copy_rejects_bad_arguments(self):
+        await self.cmd("SET", "k", "v")
+        self.assertError(await self.cmd("COPY", "k", "k"), "ERR source and destination objects")
+        self.assertError(await self.cmd("COPY", "k", "k", "DB", "0"), "ERR source and destination")
+        self.assertError(await self.cmd("COPY", "k", "j", "DB"), "ERR syntax error")
+        self.assertError(await self.cmd("COPY", "k", "j", "DB", "50"), "ERR DB index is out of range")
+
+
+class SwapTests(CommandTestCase):
+    async def test_swapdb_exchanges_contents(self):
+        await self.cmd("SET", "a", "zero")
+        await self.cmd("SELECT", "1")
+        await self.cmd("SET", "b", "one")
+        self.assertEqual(await self.cmd("SWAPDB", "0", "1"), "OK")
+        self.assertEqual(await self.cmd("KEYS", "*"), [b"a"])
+        await self.cmd("SELECT", "0")
+        self.assertEqual(await self.cmd("KEYS", "*"), [b"b"])
+
+    async def test_swapdb_with_itself_is_a_no_op(self):
+        await self.cmd("SET", "a", "v")
+        self.assertEqual(await self.cmd("SWAPDB", "0", "0"), "OK")
+        self.assertEqual(await self.cmd("GET", "a"), b"v")
+
+    async def test_swapdb_validates_indexes(self):
+        self.assertError(await self.cmd("SWAPDB", "x", "1"), "ERR invalid first DB index")
+        self.assertError(await self.cmd("SWAPDB", "0", "y"), "ERR invalid second DB index")
+        self.assertError(await self.cmd("SWAPDB", "0", "16"), "ERR DB index is out of range")
+
+    async def test_swapdb_invalidates_watched_keys(self):
+        await self.cmd("SET", "k", "v")
+        await self.cmd("WATCH", "k")
+        await self.cmd("SWAPDB", "0", "1", client=self.new_client())
+        await self.cmd("MULTI")
+        await self.cmd("PING")
+        self.assertIsNone(await self.cmd("EXEC"))
+
+    async def test_swapdb_wakes_clients_blocked_on_swapped_in_keys(self):
+        other = self.new_client()
+        await self.cmd("SELECT", "1", client=other)
+        await self.cmd("RPUSH", "queue", "job", client=other)
+        waiting = asyncio.create_task(self.cmd("BLPOP", "queue", "0"))
+        await asyncio.sleep(0.01)
+        self.assertFalse(waiting.done())
+        await self.cmd("SWAPDB", "0", "1", client=other)
+        self.assertEqual(await asyncio.wait_for(waiting, 1), [b"queue", b"job"])

@@ -79,6 +79,16 @@ class Store:
             self.touch(key)
         self._data.clear()
 
+    def swap(self, other):
+        self._data, other._data = other._data, self._data
+        self._sweep, other._sweep = [], []
+        for store in (self, other):
+            for key in list(store._watched):
+                store.touch(key)
+            for key in list(store._waiting):
+                if key in store._data:
+                    store.notify(key)
+
     def touch(self, key):
         if key in self._watched:
             self._clock += 1

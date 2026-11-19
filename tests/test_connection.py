@@ -34,9 +34,9 @@ class ConnectionTests(CommandTestCase):
         self.assertTrue(COMMANDS[b"echo"].accepts(2))
         self.assertFalse(COMMANDS[b"echo"].accepts(3))
 
-    async def test_select_only_supports_database_zero(self):
+    async def test_select_validates_the_index(self):
         self.assertEqual(await self.cmd("SELECT", "0"), "OK")
-        self.assertError(await self.cmd("SELECT", "1"), "ERR DB index is out of range")
+        self.assertError(await self.cmd("SELECT", "99"), "ERR DB index is out of range")
 
     async def test_client_name(self):
         self.assertIsNone(await self.cmd("CLIENT", "GETNAME"))

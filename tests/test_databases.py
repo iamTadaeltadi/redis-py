@@ -1,7 +1,9 @@
+import asyncio
 import unittest
 
 from app.config import Config, ConfigError, parse
 from app.server import build_deps
+from tests.helpers import CommandTestCase
 
 
 class DatabaseSetupTests(unittest.TestCase):
@@ -26,3 +28,78 @@ class DatabaseSetupTests(unittest.TestCase):
         for value in ("0", "-1", "many"):
             with self.assertRaises(ConfigError):
                 parse(["--databases", value])
+
+
+class SelectTests(CommandTestCase):
+    async def test_keys_are_isolated_per_database(self):
+        await self.cmd("SET", "k", "zero")
+        self.assertEqual(await self.cmd("SELECT", "1"), "OK")
+        self.assertIsNone(await self.cmd("GET", "k"))
+        await self.cmd("SET", "k", "one")
+        self.assertEqual(await self.cmd("DBSIZE"), 1)
+        self.assertEqual(await self.cmd("KEYS", "*"), [b"k"])
+        await self.cmd("SELECT", "0")
+        self.assertEqual(await self.cmd("GET", "k"), b"zero")
+
+    async def test_selection_belongs_to_the_connection(self):
+        other = self.new_client()
+        await self.cmd("SELECT", "5")
+        await self.cmd("SET", "k", "v")
+        self.assertIsNone(await self.cmd("GET", "k", client=other))
+        await self.cmd("SELECT", "5", client=other)
+        self.assertEqual(await self.cmd("GET", "k", client=other), b"v")
+
+    async def test_rejects_bad_indexes(self):
+        self.assertError(await self.cmd("SELECT", "16"), "ERR DB index is out of range")
+        self.assertError(await self.cmd("SELECT", "-1"), "ERR DB index is out of range")
+        self.assertError(await self.cmd("SELECT", "abc"), "ERR invalid DB index")
+        self.assertEqual(self.client.db, 0)
+
+    async def test_client_info_reports_the_database(self):
+        await self.cmd("SELECT", "3")
+        self.assertIn(b" db=3", await self.cmd("CLIENT", "INFO"))
+
+    async def test_flushdb_only_clears_the_selected_database(self):
+        await self.cmd("SET", "k", "zero")
+        await self.cmd("SELECT", "1")
+        await self.cmd("SET", "k", "one")
+        await self.cmd("FLUSHDB")
+        self.assertEqual(await self.cmd("DBSIZE"), 0)
+        await self.cmd("SELECT", "0")
+        self.assertEqual(await self.cmd("GET", "k"), b"zero")
+
+    async def test_select_inside_a_transaction(self):
+        await self.cmd("MULTI")
+        await self.cmd("SELECT", "2")
+        await self.cmd("SET", "k", "two")
+        self.assertEqual(await self.cmd("EXEC"), ["OK", "OK"])
+        self.assertEqual(self.client.db, 2)
+        self.assertEqual(self.deps.stores[2].get(b"k").value, b"two")
+        self.assertIsNone(self.deps.store.get(b"k"))
+
+    async def test_watch_is_scoped_to_the_database(self):
+        other = self.new_client()
+        await self.cmd("WATCH", "k")
+        await self.cmd("SELECT", "1", client=other)
+        await self.cmd("SET", "k", "elsewhere", client=other)
+        await self.cmd("MULTI")
+        await self.cmd("PING")
+        self.assertEqual(await self.cmd("EXEC"), ["PONG"])
+        await self.cmd("WATCH", "k")
+        await self.cmd("SELECT", "0", client=other)
+        await self.cmd("SET", "k", "here", client=other)
+        await self.cmd("MULTI")
+        await self.cmd("PING")
+        self.assertIsNone(await self.cmd("EXEC"))
+
+    async def test_blocked_clients_wake_only_for_their_database(self):
+        other = self.new_client()
+        waiting = asyncio.create_task(self.cmd("BLPOP", "queue", "0"))
+        await asyncio.sleep(0.01)
+        await self.cmd("SELECT", "1", client=other)
+        await self.cmd("RPUSH", "queue", "wrong", client=other)
+        await asyncio.sleep(0.01)
+        self.assertFalse(waiting.done())
+        await self.cmd("SELECT", "0", client=other)
+        await self.cmd("RPUSH", "queue", "right", client=other)
+        self.assertEqual(await asyncio.wait_for(waiting, 1), [b"queue", b"right"])

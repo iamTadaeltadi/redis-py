@@ -6,6 +6,14 @@ from app.errors import RedisError
 from app.resp.response import OK, integer
 from app.resp.response import RespBuilder
 from app.resp.response import PONG, bulk
+from app.util import parse_int
+
+
+def database_index(ctx, raw):
+    index = parse_int(raw, "ERR invalid DB index")
+    if not 0 <= index < len(ctx.deps.stores):
+        raise RedisError("ERR DB index is out of range")
+    return index
 
 
 @command("ping", -1)
@@ -32,8 +40,7 @@ def quit_(ctx, args):
 
 @command("select", 2)
 def select(ctx, args):
-    if args[0] != b"0":
-        raise RedisError("ERR DB index is out of range")
+    ctx.client.db = database_index(ctx, args[0])
     return OK
 
 
@@ -53,7 +60,8 @@ def client_(ctx, args):
     if action == b"SETINFO" and len(args) == 3:
         return OK
     if action == b"INFO" and len(args) == 1:
-        line = "id=%d addr=%s name=%s" % (client.id, client.address, client.name.decode("utf-8", "replace"))
+        name = client.name.decode("utf-8", "replace")
+        line = "id=%d addr=%s name=%s db=%d" % (client.id, client.address, name, client.db)
         return bulk(line + "\n")
     raise RedisError(
         "ERR unknown subcommand '%s'. Try CLIENT HELP." % args[0].decode("utf-8", "replace")

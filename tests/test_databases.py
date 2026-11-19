@@ -103,3 +103,29 @@ class SelectTests(CommandTestCase):
         await self.cmd("SELECT", "0", client=other)
         await self.cmd("RPUSH", "queue", "right", client=other)
         self.assertEqual(await asyncio.wait_for(waiting, 1), [b"queue", b"right"])
+
+
+class KeyspaceTests(CommandTestCase):
+    async def fill(self, *indexes):
+        for index in indexes:
+            await self.cmd("SELECT", index)
+            await self.cmd("SET", "k", index)
+        await self.cmd("SELECT", "0")
+
+    async def test_flushall_clears_every_database(self):
+        await self.fill(0, 1, 7)
+        await self.cmd("SELECT", "1")
+        self.assertEqual(await self.cmd("FLUSHALL"), "OK")
+        self.assertEqual([len(store) for store in self.deps.stores], [0] * 16)
+
+    async def test_info_lists_each_database_in_use(self):
+        await self.fill(0, 3)
+        await self.cmd("SELECT", "3")
+        await self.cmd("SET", "temp", "v", "EX", "100")
+        text = (await self.cmd("INFO", "keyspace")).decode()
+        self.assertIn("db0:keys=1,expires=0", text)
+        self.assertIn("db3:keys=2,expires=1", text)
+        self.assertNotIn("db1:", text)
+
+    async def test_config_reports_the_database_count(self):
+        self.assertEqual(await self.cmd("CONFIG", "GET", "databases"), [b"databases", b"16"])

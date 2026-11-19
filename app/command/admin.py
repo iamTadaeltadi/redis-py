@@ -64,12 +64,13 @@ def _replication(ctx):
 
 
 def _keyspace(ctx):
-    store = ctx.store
-    names = store.keys()
     lines = ["# Keyspace"]
-    if names:
+    for index, store in enumerate(ctx.deps.stores):
+        names = store.keys()
+        if not names:
+            continue
         expiring = sum(1 for name in names if store.get(name).expires_at is not None)
-        lines.append("db0:keys=%d,expires=%d,avg_ttl=0" % (len(names), expiring))
+        lines.append("db%d:keys=%d,expires=%d,avg_ttl=0" % (index, len(names), expiring))
     return lines
 
 
@@ -105,6 +106,7 @@ def _config_values(config):
         "appendfsync": config.aof.append_fsync,
         "replicaof": "" if master is None else "%s %d" % (master.host, master.port),
         "requirepass": config.require_pass or "",
+        "databases": str(config.databases),
     }
 
 

@@ -214,7 +214,11 @@ def flushdb(ctx, args):
     return OK
 
 
-command("flushall", -1, write=True)(flushdb)
+@command("flushall", -1, write=True)
+def flushall(ctx, args):
+    for store in ctx.deps.stores:
+        store.clear()
+    return OK
 
 
 @command("copy", -3, write=True)

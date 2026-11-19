@@ -28,6 +28,7 @@ class Client:
         self.patterns = set()
         self.user = None
         self.name = b""
+        self.db = 0
 
     @property
     def address(self):

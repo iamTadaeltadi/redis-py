@@ -105,7 +105,8 @@ class Server:
     async def _expire_loop(self):
         while True:
             await asyncio.sleep(0.1)
-            self.deps.store.expire_cycle()
+            for store in self.deps.stores:
+                store.expire_cycle()
 
     async def _fsync_loop(self):
         while True:

@@ -41,6 +41,15 @@ class Deps:
     stats: Stats = None
     repl: Master = None
     replica: object = None
+    stores: list = None
+    databases: list = None
+
+    def __post_init__(self):
+        if self.stores is None:
+            count = 16 if self.config is None else self.config.databases
+            self.stores = [self.store] + [Store() for _ in range(count - 1)]
+        if self.databases is None:
+            self.databases = [self.db] + [Database(store) for store in self.stores[1:]]
 
 
 class Context:
@@ -49,8 +58,8 @@ class Context:
         self.deps = deps
         self.mode = mode
         self.transaction = transaction
-        self.store = deps.store
-        self.db = deps.db
+        self.store = deps.stores[client.db]
+        self.db = deps.databases[client.db]
         self.propagation = None
 
     @property

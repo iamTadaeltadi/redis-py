@@ -31,6 +31,7 @@ class Config:
     replica_id: str = field(default_factory=generate_replica_id)
     aof: AofConfig = field(default_factory=AofConfig)
     require_pass: str = None
+    databases: int = 16
 
     @property
     def is_master(self):
@@ -48,6 +49,12 @@ class ConfigError(ValueError):
 def _parse_port(raw, label):
     if not raw.isdigit() or not 0 < int(raw) < 65536:
         raise ConfigError("invalid %s: %s" % (label, raw))
+    return int(raw)
+
+
+def _parse_databases(raw):
+    if not raw.isdigit() or int(raw) < 1:
+        raise ConfigError("invalid --databases value: %s" % raw)
     return int(raw)
 
 
@@ -103,6 +110,8 @@ def parse(argv):
             config.aof.append_fsync = _parse_fsync(value)
         elif option == "--requirepass":
             config.require_pass = value
+        elif option == "--databases":
+            config.databases = _parse_databases(value)
         else:
             raise ConfigError("unknown argument: %s" % option)
     return config

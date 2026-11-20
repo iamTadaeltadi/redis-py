@@ -170,6 +170,17 @@ class ServerTests(ServerTestCase):
         self.assertEqual(await restarted.call("GET", "k"), b"v")
         self.assertEqual(await restarted.call("HGETALL", "h"), [b"f", b"1"])
 
+    async def test_snapshot_restores_every_database(self):
+        connection = await self.connect()
+        await connection.call("SET", "k", "zero")
+        await connection.call("SELECT", "9")
+        await connection.call("SET", "k", "nine")
+        await connection.call("SAVE")
+        restarted = await self.connect(await self.start_server())
+        self.assertEqual(await restarted.call("GET", "k"), b"zero")
+        await restarted.call("SELECT", "9")
+        self.assertEqual(await restarted.call("GET", "k"), b"nine")
+
 
 class AppendOnlyServerTests(ServerTestCase):
     def make_config(self):

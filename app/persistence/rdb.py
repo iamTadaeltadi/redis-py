@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from app.persistence import lzf
 from app.persistence.crc64 import crc64
-from app.store import List, SortedSet
+from app.store import List, SortedSet, Store
 
 MAGIC = b"REDIS"
 VERSION = b"0011"
@@ -35,6 +35,7 @@ class RdbEntry:
     key: bytes
     value: object
     expires_at: int = None
+    db: int = 0
 
 
 class Reader:
@@ -163,6 +164,7 @@ def decode(data):
     _read_header(reader)
     entries = []
     expires_at = None
+    database = 0
     while True:
         opcode = reader.byte()
         if opcode == OPCODE_EOF:
@@ -171,7 +173,7 @@ def decode(data):
             reader.string()
             reader.string()
         elif opcode == OPCODE_SELECT_DB:
-            reader.size()
+            database = reader.size()
         elif opcode == OPCODE_RESIZE_DB:
             reader.size()
             reader.size()
@@ -185,7 +187,7 @@ def decode(data):
             reader.byte()
         else:
             key = reader.string()
-            entries.append(RdbEntry(key, _read_value(reader, opcode), expires_at))
+            entries.append(RdbEntry(key, _read_value(reader, opcode), expires_at, database))
             expires_at = None
     _verify_checksum(data, reader)
     return entries
@@ -223,7 +225,7 @@ def _encode_value(value):
     return None
 
 
-def encode(store):
+def _encode_store(store):
     records = []
     expiring = 0
     for key in store.keys():
@@ -239,12 +241,21 @@ def encode(store):
         record.append(encoded[0])
         record += _string(key) + encoded[1]
         records.append(record)
+    return records, expiring
+
+
+def encode(stores):
+    if isinstance(stores, Store):
+        stores = [stores]
     body = bytearray(MAGIC + VERSION)
     body.append(OPCODE_AUX)
     body += _string(b"redis-ver") + _string(b"7.4.0")
-    if records:
+    for index, store in enumerate(stores):
+        records, expiring = _encode_store(store)
+        if not records:
+            continue
         body.append(OPCODE_SELECT_DB)
-        body += _length(0)
+        body += _length(index)
         body.append(OPCODE_RESIZE_DB)
         body += _length(len(records)) + _length(expiring)
         for record in records:
@@ -252,3 +263,15 @@ def encode(store):
     body.append(OPCODE_EOF)
     body += struct.pack("<Q", crc64(bytes(body)))
     return bytes(body)
+
+
+def load(data, stores):
+    entries = decode(data)
+    for entry in entries:
+        if entry.db >= len(stores):
+            raise RdbError("database index %d is out of range" % entry.db)
+    for store in stores:
+        store.clear()
+    for entry in entries:
+        stores[entry.db].set(entry.key, entry.value, entry.expires_at)
+    return len(entries)

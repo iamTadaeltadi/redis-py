@@ -86,10 +86,7 @@ class Replica:
             self.offset = 0
 
     def _load(self, snapshot):
-        store = self.deps.store
-        store.clear()
-        for entry in rdb.decode(snapshot):
-            store.set(entry.key, entry.value, entry.expires_at)
+        rdb.load(snapshot, self.deps.stores)
 
     async def _stream(self):
         client = Client()

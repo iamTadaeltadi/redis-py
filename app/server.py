@@ -97,10 +97,8 @@ class Server:
                 data = handle.read()
         except FileNotFoundError:
             return
-        entries = rdb.decode(data)
-        for entry in entries:
-            self.deps.store.set(entry.key, entry.value, entry.expires_at)
-        log.info("loaded %d keys from %s", len(entries), path)
+        loaded = rdb.load(data, self.deps.stores)
+        log.info("loaded %d keys from %s", loaded, path)
 
     async def _expire_loop(self):
         while True:

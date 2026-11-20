@@ -154,6 +154,14 @@ class ReplicationLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"master_link_status:up", info)
         self.assertIn(b"master_repl_offset:%d" % self.master.deps.repl.offset, info)
 
+    async def test_replica_loads_every_database_from_the_snapshot(self):
+        await self.on_master("SET", "k", "zero")
+        await self.on_master("SELECT", "4")
+        await self.on_master("SET", "k", "four")
+        replica = await self.start_replica()
+        self.assertEqual(replica.deps.stores[0].get(b"k").value, b"zero")
+        self.assertEqual(replica.deps.stores[4].get(b"k").value, b"four")
+
     async def test_wait_is_acknowledged_by_a_live_replica(self):
         await self.start_replica()
         await self.on_master("SET", "k", "v")

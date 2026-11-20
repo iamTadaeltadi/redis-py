@@ -39,6 +39,11 @@ class RdbDecodeTests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual((entries[0].key, entries[0].value, entries[0].expires_at), (b"foo", b"bar", None))
 
+    def test_select_opcode_sets_the_database(self):
+        body = b"REDIS0011\xfe\x00\x00\x01a\x011\xfe\x05\x00\x01b\x012\xff"
+        entries = rdb.decode(with_checksum(body))
+        self.assertEqual([(entry.db, entry.key) for entry in entries], [(0, b"a"), (5, b"b")])
+
     def test_expiry_opcodes(self):
         body = b"REDIS0011\xfe\x00"
         body += b"\xfc" + struct.pack("<Q", 1700000000123) + b"\x00\x01a\x011"
@@ -107,6 +112,35 @@ class RdbRoundTripTests(unittest.TestCase):
         self.assertEqual(loaded[b"hash"].value, {b"f1": b"v1", b"f2": b"v2"})
         self.assertEqual(loaded[b"set"].value, {b"x", b"y"})
         self.assertEqual(list(loaded[b"zset"].value.list), [(b"two", -2.0), (b"one", 1.5)])
+
+    def test_every_database_is_written_under_its_index(self):
+        stores = [Store() for _ in range(4)]
+        stores[0].set(b"a", b"zero")
+        stores[3].set(b"a", b"three")
+        stores[3].set(b"b", b"temp", now_ms() + 60000)
+        data = rdb.encode(stores)
+        entries = sorted((entry.db, entry.key, entry.value) for entry in rdb.decode(data))
+        self.assertEqual(entries, [(0, b"a", b"zero"), (3, b"a", b"three"), (3, b"b", b"temp")])
+
+    def test_load_fills_the_matching_stores(self):
+        source = [Store() for _ in range(3)]
+        source[1].set(b"k", b"one")
+        source[2].set(b"k", b"two")
+        target = [Store() for _ in range(3)]
+        target[0].set(b"stale", b"x")
+        self.assertEqual(rdb.load(rdb.encode(source), target), 2)
+        self.assertEqual(len(target[0]), 0)
+        self.assertEqual(target[1].get(b"k").value, b"one")
+        self.assertEqual(target[2].get(b"k").value, b"two")
+
+    def test_load_rejects_databases_beyond_the_configured_count(self):
+        source = [Store() for _ in range(3)]
+        source[2].set(b"k", b"v")
+        target = [Store()]
+        target[0].set(b"kept", b"x")
+        with self.assertRaises(rdb.RdbError):
+            rdb.load(rdb.encode(source), target)
+        self.assertEqual(target[0].get(b"kept").value, b"x")
 
     def test_empty_store_produces_a_valid_snapshot(self):
         data = rdb.encode(Store())

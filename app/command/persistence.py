@@ -13,7 +13,7 @@ def write_snapshot(deps):
     temporary = path + ".tmp"
     try:
         with open(temporary, "wb") as handle:
-            handle.write(rdb.encode(deps.store))
+            handle.write(rdb.encode(deps.stores))
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)

@@ -13,7 +13,7 @@ def replconf(ctx, args):
 
 @command("psync", 3)
 def psync(ctx, args):
-    return ctx.deps.repl.handle_psync(ctx.client, rdb.encode(ctx.store))
+    return ctx.deps.repl.handle_psync(ctx.client, rdb.encode(ctx.deps.stores))
 
 
 @command("wait", 3)

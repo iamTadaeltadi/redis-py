@@ -40,6 +40,27 @@ class MasterTests(CommandTestCase):
         self.assertEqual(self.deps.repl.offset, len(expected))
         self.assertEqual(self.client.write_offset, len(expected))
 
+    async def test_select_is_sent_before_writes_to_other_databases(self):
+        replica = await self.attach_replica()
+        await self.cmd("SELECT", "3")
+        await self.cmd("SET", "a", "1")
+        await self.cmd("SET", "b", "2")
+        expected = encode_command([b"SELECT", b"3"])
+        expected += encode_command([b"SET", b"a", b"1"]) + encode_command([b"SET", b"b", b"2"])
+        self.assertEqual(replica.writer.take(), expected)
+
+    async def test_new_replicas_start_from_database_zero(self):
+        first = await self.attach_replica()
+        await self.cmd("SELECT", "3")
+        await self.cmd("SET", "a", "1")
+        first.writer.take()
+        second = await self.attach_replica()
+        self.assertEqual(first.writer.take(), encode_command([b"SELECT", b"0"]))
+        await self.cmd("SET", "b", "2")
+        expected = encode_command([b"SELECT", b"3"]) + encode_command([b"SET", b"b", b"2"])
+        self.assertEqual(first.writer.take(), expected)
+        self.assertTrue(second.writer.take().endswith(expected))
+
     async def test_info_reports_replicas_and_offset(self):
         await self.attach_replica()
         await self.cmd("SET", "a", "1")
@@ -161,6 +182,17 @@ class ReplicationLinkTests(unittest.IsolatedAsyncioTestCase):
         replica = await self.start_replica()
         self.assertEqual(replica.deps.stores[0].get(b"k").value, b"zero")
         self.assertEqual(replica.deps.stores[4].get(b"k").value, b"four")
+
+    async def test_replica_follows_writes_to_other_databases(self):
+        replica = await self.start_replica()
+        await self.on_master("SELECT", "6")
+        await self.on_master("SET", "k", "six")
+        await self.on_master("SWAPDB", "6", "7")
+        await self.on_master("SELECT", "0")
+        await self.on_master("SET", "done", "1")
+        await self.until(lambda: replica.deps.stores[0].get(b"done") is not None)
+        self.assertIsNone(replica.deps.stores[6].get(b"k"))
+        self.assertEqual(replica.deps.stores[7].get(b"k").value, b"six")
 
     async def test_wait_is_acknowledged_by_a_live_replica(self):
         await self.start_replica()

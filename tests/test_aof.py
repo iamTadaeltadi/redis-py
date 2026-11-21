@@ -120,6 +120,57 @@ class PersistenceHookTests(CommandTestCase):
         block = encode_commands([[b"MULTI"], [b"SET", b"k", b"1"], [b"INCR", b"k"], [b"EXEC"]])
         self.assertEqual(self.log.writes, [block])
 
+    async def test_select_is_logged_when_the_database_changes(self):
+        other = self.new_client()
+        await self.cmd("SET", "a", "1")
+        await self.cmd("SELECT", "2")
+        self.assertEqual(len(self.log.writes), 1)
+        await self.cmd("SET", "b", "2")
+        await self.cmd("SET", "c", "3")
+        await self.cmd("SET", "d", "4", client=other)
+        self.assertEqual(
+            self.logged(),
+            [
+                [b"SET", b"a", b"1"],
+                [b"SELECT", b"2"],
+                [b"SET", b"b", b"2"],
+                [b"SET", b"c", b"3"],
+                [b"SELECT", b"0"],
+                [b"SET", b"d", b"4"],
+            ],
+        )
+
+    async def test_select_inside_a_transaction_is_logged_in_order(self):
+        await self.cmd("MULTI")
+        await self.cmd("SET", "a", "1")
+        await self.cmd("SELECT", "3")
+        await self.cmd("SET", "b", "2")
+        await self.cmd("EXEC")
+        await self.cmd("SET", "c", "3")
+        self.assertEqual(
+            self.logged(),
+            [
+                [b"MULTI"],
+                [b"SET", b"a", b"1"],
+                [b"SELECT", b"3"],
+                [b"SET", b"b", b"2"],
+                [b"EXEC"],
+                [b"SET", b"c", b"3"],
+            ],
+        )
+
+    async def test_replaying_the_log_restores_each_database(self):
+        await self.cmd("SET", "k", "zero")
+        await self.cmd("SELECT", "1")
+        await self.cmd("SET", "k", "one")
+        await self.cmd("MOVE", "k", "5")
+        restored = build_deps()
+        await replay(b"".join(self.log.writes), restored)
+        self.assertEqual(restored.stores[0].get(b"k").value, b"zero")
+        self.assertIsNone(restored.stores[1].get(b"k"))
+        self.assertEqual(restored.stores[5].get(b"k").value, b"one")
+        self.assertEqual(restored.propagated_db, 1)
+
     async def test_read_only_and_aborted_transactions_are_not_logged(self):
         await self.cmd("MULTI")
         await self.cmd("GET", "k")

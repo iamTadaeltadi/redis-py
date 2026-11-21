@@ -202,3 +202,17 @@ class AppendOnlyServerTests(ServerTestCase):
         self.assertEqual(await restarted.call("GET", "n"), b"2")
         self.assertEqual(await restarted.call("LRANGE", "l", "0", "-1"), [b"b"])
         self.assertEqual(await restarted.call("CONFIG", "GET", "appendonly"), [b"appendonly", b"yes"])
+
+    async def test_other_databases_are_replayed_and_appended_to(self):
+        connection = await self.connect()
+        await connection.call("SELECT", "2")
+        await connection.call("SET", "k", "two")
+        await self.server.close()
+        second = await self.start_server()
+        connection = await self.connect(second)
+        await connection.call("SET", "k", "zero")
+        await second.close()
+        restarted = await self.connect(await self.start_server())
+        self.assertEqual(await restarted.call("GET", "k"), b"zero")
+        await restarted.call("SELECT", "2")
+        self.assertEqual(await restarted.call("GET", "k"), b"two")

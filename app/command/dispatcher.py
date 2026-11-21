@@ -13,7 +13,7 @@ from app.command.registry import COMMANDS
 from app.config import Config
 from app.database import Database
 from app.errors import RedisError
-from app.propagation import persist_and_propagate
+from app.propagation import persist_and_propagate, with_selects
 from app.pubsub import PubSub
 from app.replication.master import Master
 from app.resp.parser import ConnectionClosed, Parser, ProtocolError
@@ -43,6 +43,7 @@ class Deps:
     replica: object = None
     stores: list = None
     databases: list = None
+    propagated_db: int = 0
 
     def __post_init__(self):
         if self.stores is None:
@@ -116,9 +117,9 @@ async def run(client, args, deps, persist, mode, transaction=None):
     if spec.write:
         commands = [args] if ctx.propagation is None else ctx.propagation
         if persist:
-            persist_and_propagate(deps, client, commands)
+            persist_and_propagate(deps, client, with_selects(deps, [(client.db, commands)]))
         elif transaction is not None:
-            transaction.extend(commands)
+            transaction.append((client.db, commands))
     return result
 
 
@@ -154,4 +155,5 @@ async def replay(data, deps):
             log.warning("stopping AOF replay at %r: %s", args[0], exc.message)
             break
         applied += 1
+    deps.propagated_db = client.db
     return applied

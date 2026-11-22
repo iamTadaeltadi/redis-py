@@ -1,6 +1,7 @@
 import unittest
 
 from app.store import Stream
+from app.util import now_ms
 from tests.helpers import CommandTestCase, decode_all
 
 
@@ -221,3 +222,94 @@ class XGroupTests(GroupCommandTestCase):
         await self.cmd("COPY", "s", "twin")
         await self.cmd("XGROUP", "DESTROY", "s", "g")
         self.assertEqual(self.group(key=b"twin").last_id, (1, 0))
+
+
+class XClaimTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        self.logged()
+
+    def pending(self, entry_id):
+        entry = self.group().pending[entry_id]
+        return entry.consumer.name, entry.deliveries
+
+    async def test_only_pending_entries_are_claimed_without_force(self):
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0"), [])
+        self.assertEqual(self.group().pending, {})
+        self.assertEqual(
+            await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "2-0", "FORCE"),
+            [[b"1-0", [b"n", b"1"]], [b"2-0", [b"n", b"2"]]],
+        )
+        self.assertEqual(self.group().pending_ids(), [(1, 0), (2, 0)])
+        self.assertEqual(self.group().consumers[b"alice"].pending, {(1, 0), (2, 0)})
+
+    async def test_claim_moves_ownership_and_counts_deliveries(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "FORCE", "JUSTID")
+        self.assertEqual(self.pending((1, 0)), (b"alice", 1))
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "bob", "0", "1-0"), [[b"1-0", [b"n", b"1"]]])
+        self.assertEqual(self.pending((1, 0)), (b"bob", 2))
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "bob", "0", "1-0", "JUSTID"), [b"1-0"])
+        self.assertEqual(self.pending((1, 0)), (b"bob", 2))
+        await self.cmd("XCLAIM", "s", "g", "bob", "0", "1-0", "RETRYCOUNT", "9")
+        self.assertEqual(self.pending((1, 0)), (b"bob", 9))
+        self.assertEqual(self.group().consumers[b"alice"].pending, set())
+
+    async def test_min_idle_time_filters_recent_deliveries(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "FORCE", "JUSTID")
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "bob", "60000", "1-0", "JUSTID"), [])
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "JUSTID", "IDLE", "120000")
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "bob", "60000", "1-0", "JUSTID"), [b"1-0"])
+
+    async def test_time_and_idle_set_the_delivery_time(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "FORCE", "JUSTID", "TIME", "5000")
+        self.assertEqual(self.group().pending[(1, 0)].delivered_at, 5000)
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "JUSTID", "TIME", "99999999999999")
+        self.assertLessEqual(self.group().pending[(1, 0)].delivered_at, now_ms())
+
+    async def test_deleted_entries_leave_the_pending_list(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "2-0", "FORCE", "JUSTID")
+        await self.cmd("XDEL", "s", "1-0")
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "bob", "0", "1-0", "2-0", "JUSTID"), [b"2-0"])
+        self.assertEqual(self.group().pending_ids(), [(2, 0)])
+        self.assertEqual(await self.cmd("XCLAIM", "s", "g", "bob", "0", "9-0", "FORCE"), [])
+
+    async def test_lastid_only_moves_the_group_forward(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "FORCE", "JUSTID", "LASTID", "2-0")
+        self.assertEqual(self.group().last_id, (2, 0))
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "JUSTID", "LASTID", "1-0")
+        self.assertEqual(self.group().last_id, (2, 0))
+
+    async def test_claims_are_logged_in_absolute_form(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "FORCE", "TIME", "5000")
+        self.assertEqual(
+            self.logged(),
+            [
+                [b"XGROUP", b"CREATECONSUMER", b"s", b"g", b"alice"],
+                [b"XCLAIM", b"s", b"g", b"alice", b"0", b"1-0", b"TIME", b"5000"]
+                + [b"RETRYCOUNT", b"2", b"FORCE", b"JUSTID", b"LASTID", b"0-0"],
+            ],
+        )
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "2-0")
+        self.assertEqual(self.logged(), [])
+
+    async def test_replaying_the_log_rebuilds_the_pending_list(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "3-0", "FORCE", "LASTID", "3-0")
+        await self.cmd("XCLAIM", "s", "g", "bob", "0", "3-0", "RETRYCOUNT", "5")
+        commands = self.logged()
+        await self.cmd("XGROUP", "DESTROY", "s", "g")
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        original = {(1, 0): (b"alice", 2), (3, 0): (b"bob", 5)}
+        for command in commands:
+            await self.cmd(*command)
+        self.assertEqual({entry_id: self.pending(entry_id) for entry_id in self.group().pending}, original)
+        self.assertEqual(self.group().last_id, (3, 0))
+
+    async def test_argument_errors(self):
+        self.assertError(await self.cmd("XCLAIM", "s", "ghost", "a", "0", "1-0"), "NOGROUP No such key")
+        self.assertError(await self.cmd("XCLAIM", "nokey", "g", "a", "0", "1-0"), "NOGROUP No such key")
+        self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "x", "1-0"), "ERR Invalid min-idle-time")
+        self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "FORCE"), "ERR Invalid stream ID")
+        self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "1-0", "IDLE"), "ERR syntax error")
+        self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "1-0", "IDLE", "-1"), "ERR Invalid IDLE")
+        self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "1-0", "BOGUS", "1"), "ERR syntax error")

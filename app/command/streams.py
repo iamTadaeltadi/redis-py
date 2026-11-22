@@ -87,7 +87,11 @@ def _range_bound(raw, is_end):
 def _write_entries(builder, entries):
     builder.array(len(entries))
     for entry_id, fields in entries:
-        builder.array(2).bulk_string(format_id(entry_id)).array_bulk_strings(fields)
+        builder.array(2).bulk_string(format_id(entry_id))
+        if fields is None:
+            builder.null_array()
+        else:
+            builder.array_bulk_strings(fields)
     return builder
 
 
@@ -343,3 +347,130 @@ def xgroup(ctx, args):
     if count < minimum or (maximum is not None and count > maximum):
         raise errors.wrong_args("xgroup|%s" % _text(args[0]).lower())
     return handler(ctx, args[1:])
+
+
+NO_KEY_OR_GROUP = "NOGROUP No such key '%s' or consumer group '%s'"
+
+
+def _require_group(ctx, key, name):
+    stream = ctx.db.read(key, Stream)
+    group = None if stream is None else stream.groups.get(name)
+    if group is None:
+        raise RedisError(NO_KEY_OR_GROUP % (_text(key), _text(name)))
+    return stream, group
+
+
+def _claim_command(key, name, consumer, entry_id, pending, last_id):
+    return [
+        b"XCLAIM", key, name, consumer, b"0", format_id(entry_id),
+        b"TIME", b"%d" % pending.delivered_at,
+        b"RETRYCOUNT", b"%d" % pending.deliveries,
+        b"FORCE", b"JUSTID", b"LASTID", format_id(last_id),
+    ]
+
+
+def _is_id(raw):
+    head, separator, tail = raw.partition(b"-")
+    return head.isdigit() and (not separator or tail.isdigit())
+
+
+def _claim_number(raw, label):
+    message = "ERR Invalid %s argument for XCLAIM" % label
+    value = parse_int(raw, message)
+    if value < 0:
+        raise RedisError(message)
+    return value
+
+
+def _claim_options(args, now):
+    when = now
+    retry = None
+    force = False
+    just_id = False
+    last_id = None
+    index = 0
+    while index < len(args):
+        option = args[index].upper()
+        if option == b"FORCE":
+            force = True
+            index += 1
+            continue
+        if option == b"JUSTID":
+            just_id = True
+            index += 1
+            continue
+        if index + 1 >= len(args):
+            raise RedisError(errors.SYNTAX)
+        value = args[index + 1]
+        if option == b"IDLE":
+            when = now - _claim_number(value, "IDLE option")
+        elif option == b"TIME":
+            when = _claim_number(value, "TIME option")
+        elif option == b"RETRYCOUNT":
+            retry = _claim_number(value, "RETRYCOUNT option")
+        elif option == b"LASTID":
+            last_id = parse_id(value)
+        else:
+            raise RedisError(errors.SYNTAX)
+        index += 2
+    return min(when, now), retry, force, just_id, last_id
+
+
+def _write_claimed(stream, claimed, just_id):
+    if just_id:
+        return RespBuilder().array_bulk_strings([format_id(entry_id) for entry_id in claimed]).build()
+    entries = [(entry_id, stream.get(entry_id)) for entry_id in claimed]
+    return _write_entries(RespBuilder(), entries).build()
+
+
+@command("xclaim", -6, write=True)
+def xclaim(ctx, args):
+    key, name, consumer_name = args[:3]
+    now = now_ms()
+    min_idle = _claim_number(args[3], "min-idle-time")
+    index = 4
+    while index < len(args) and _is_id(args[index]):
+        index += 1
+    ids = [parse_id(raw) for raw in args[4:index]]
+    if not ids:
+        raise RedisError(INVALID_ID)
+    when, retry, force, just_id, last_id = _claim_options(args[index:], now)
+    stream, group = _require_group(ctx, key, name)
+    propagation = []
+    consumer, created = group.ensure_consumer(consumer_name, now)
+    if created:
+        propagation.append([b"XGROUP", b"CREATECONSUMER", key, name, consumer_name])
+    consumer.seen_at = now
+    if last_id is not None and last_id > group.last_id:
+        group.last_id = last_id
+    claimed = []
+    for entry_id in ids:
+        pending = group.pending.get(entry_id)
+        if stream.get(entry_id) is None:
+            if pending is not None:
+                group.ack(entry_id)
+                propagation.append(
+                    _claim_command(key, name, consumer_name, entry_id, pending, group.last_id)
+                )
+            continue
+        if pending is None and not force:
+            continue
+        if pending is not None and now - pending.delivered_at < min_idle:
+            continue
+        deliveries = 1 if pending is None else pending.deliveries
+        if retry is not None:
+            deliveries = retry
+        elif not just_id:
+            deliveries += 1
+        pending = group.deliver(entry_id, consumer, when, deliveries)
+        consumer.active_at = now
+        claimed.append(entry_id)
+        propagation.append(_claim_command(key, name, consumer_name, entry_id, pending, group.last_id))
+    if last_id is not None and not claimed:
+        propagation.append(
+            [b"XGROUP", b"SETID", key, name, format_id(group.last_id)]
+            + [b"ENTRIESREAD", b"%d" % group.entries_read]
+        )
+    ctx.store.touch(key)
+    ctx.rewrite(*propagation)
+    return _write_claimed(stream, claimed, just_id)

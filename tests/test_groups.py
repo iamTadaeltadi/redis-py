@@ -1,6 +1,7 @@
 import unittest
 
 from app.store import Stream
+from tests.helpers import CommandTestCase, decode_all
 
 
 def filled(count=5):
@@ -100,3 +101,123 @@ class GroupModelTests(unittest.TestCase):
         self.assertEqual(twin.pending_ids(), [(1, 0)])
         self.assertIs(twin.pending[(1, 0)].consumer, twin.consumers[b"alice"])
         self.assertEqual(twin.consumers[b"alice"].pending, {(1, 0)})
+
+
+class RecordingLog:
+    def __init__(self):
+        self.writes = []
+
+    def write(self, data):
+        self.writes.append(data)
+
+
+class GroupCommandTestCase(CommandTestCase):
+    def setUp(self):
+        super().setUp()
+        self.log = RecordingLog()
+        self.deps.aof = self.log
+
+    def logged(self):
+        commands = decode_all(b"".join(self.log.writes))
+        self.log.writes.clear()
+        return commands
+
+    async def fill(self, key="s", count=3):
+        for sequence in range(1, count + 1):
+            await self.cmd("XADD", key, "%d-0" % sequence, "n", sequence)
+        self.log.writes.clear()
+
+    def group(self, name=b"g", key=b"s"):
+        return self.deps.store.get(key).value.groups[name]
+
+
+class XGroupTests(GroupCommandTestCase):
+    async def test_create_needs_the_stream_unless_mkstream(self):
+        self.assertError(await self.cmd("XGROUP", "CREATE", "s", "g", "$"), "ERR The XGROUP subcommand")
+        self.assertEqual(await self.cmd("XGROUP", "CREATE", "s", "g", "$", "MKSTREAM"), "OK")
+        self.assertEqual(await self.cmd("TYPE", "s"), "stream")
+        self.assertEqual(await self.cmd("XLEN", "s"), 0)
+        self.assertEqual(self.group().last_id, (0, 0))
+
+    async def test_create_positions_the_group(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "tail", "$")
+        await self.cmd("XGROUP", "CREATE", "s", "head", "0")
+        await self.cmd("XGROUP", "CREATE", "s", "mid", "2-0", "ENTRIESREAD", "7")
+        self.assertEqual((self.group(b"tail").last_id, self.group(b"tail").entries_read), ((3, 0), 3))
+        self.assertEqual((self.group(b"head").last_id, self.group(b"head").entries_read), ((0, 0), 0))
+        self.assertEqual((self.group(b"mid").last_id, self.group(b"mid").entries_read), ((2, 0), 7))
+
+    async def test_create_rejects_duplicates_and_bad_input(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "$")
+        self.assertError(await self.cmd("XGROUP", "CREATE", "s", "g", "0"), "BUSYGROUP")
+        self.assertError(await self.cmd("XGROUP", "CREATE", "s", "h", "nope"), "ERR Invalid stream ID")
+        self.assertError(await self.cmd("XGROUP", "CREATE", "s", "h", "0", "BOGUS"), "ERR syntax error")
+        self.assertError(
+            await self.cmd("XGROUP", "CREATE", "s", "h", "0", "ENTRIESREAD", "-5"), "ERR value for ENTRIESREAD"
+        )
+        self.assertError(await self.cmd("XGROUP", "CREATE", "s"), "ERR wrong number of arguments")
+        await self.cmd("SET", "text", "v")
+        self.assertError(await self.cmd("XGROUP", "CREATE", "text", "g", "$"), "WRONGTYPE")
+
+    async def test_create_is_logged_with_a_concrete_position(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "$")
+        await self.cmd("XGROUP", "CREATE", "new", "g", "$", "MKSTREAM")
+        self.assertEqual(
+            self.logged(),
+            [
+                [b"XGROUP", b"CREATE", b"s", b"g", b"3-0", b"ENTRIESREAD", b"3"],
+                [b"XGROUP", b"CREATE", b"new", b"g", b"0-0", b"MKSTREAM", b"ENTRIESREAD", b"0"],
+            ],
+        )
+
+    async def test_setid_moves_the_group(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "$")
+        self.assertEqual(await self.cmd("XGROUP", "SETID", "s", "g", "1-0"), "OK")
+        self.assertEqual((self.group().last_id, self.group().entries_read), ((1, 0), 1))
+        await self.cmd("XGROUP", "SETID", "s", "g", "$", "ENTRIESREAD", "10")
+        self.assertEqual((self.group().last_id, self.group().entries_read), ((3, 0), 10))
+        self.assertError(await self.cmd("XGROUP", "SETID", "s", "ghost", "$"), "NOGROUP")
+        self.assertError(await self.cmd("XGROUP", "SETID", "s", "g", "$", "MKSTREAM"), "ERR syntax error")
+
+    async def test_destroy(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "$")
+        self.logged()
+        self.assertEqual(await self.cmd("XGROUP", "DESTROY", "s", "g"), 1)
+        self.assertEqual(await self.cmd("XGROUP", "DESTROY", "s", "g"), 0)
+        self.assertEqual(await self.cmd("XGROUP", "DESTROY", "missing", "g"), 0)
+        self.assertEqual(self.logged(), [[b"XGROUP", b"DESTROY", b"s", b"g"]])
+
+    async def test_consumers_can_be_created_and_deleted(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "$")
+        self.logged()
+        self.assertEqual(await self.cmd("XGROUP", "CREATECONSUMER", "s", "g", "alice"), 1)
+        self.assertEqual(await self.cmd("XGROUP", "CREATECONSUMER", "s", "g", "alice"), 0)
+        self.assertEqual(list(self.group().consumers), [b"alice"])
+        self.assertEqual(await self.cmd("XGROUP", "DELCONSUMER", "s", "g", "alice"), 0)
+        self.assertEqual(self.group().consumers, {})
+        self.assertError(await self.cmd("XGROUP", "CREATECONSUMER", "s", "ghost", "a"), "NOGROUP")
+        self.assertError(await self.cmd("XGROUP", "DELCONSUMER", "nokey", "g", "a"), "NOGROUP")
+        self.assertEqual(
+            self.logged(),
+            [
+                [b"XGROUP", b"CREATECONSUMER", b"s", b"g", b"alice"],
+                [b"XGROUP", b"DELCONSUMER", b"s", b"g", b"alice"],
+            ],
+        )
+
+    async def test_unknown_subcommand(self):
+        self.assertError(await self.cmd("XGROUP", "BOGUS", "s"), "ERR unknown subcommand 'BOGUS'")
+        self.assertError(await self.cmd("XGROUP", "DESTROY", "s"), "ERR wrong number of arguments")
+
+    async def test_groups_survive_copy(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "1-0")
+        await self.cmd("COPY", "s", "twin")
+        await self.cmd("XGROUP", "DESTROY", "s", "g")
+        self.assertEqual(self.group(key=b"twin").last_id, (1, 0))

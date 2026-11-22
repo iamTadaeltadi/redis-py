@@ -3,10 +3,10 @@ import time
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
-from app.resp.response import NULL_ARRAY, NULL_BULK, RespBuilder, bulk, integer
+from app.resp.response import NULL_ARRAY, NULL_BULK, OK, RespBuilder, bulk, integer
 from app.store import Stream
 from app.store.stream import INVALID_ID, MAX_PART, format_id, parse_id
-from app.util import parse_int
+from app.util import now_ms, parse_int
 
 
 def _max_length(args, index):
@@ -210,3 +210,136 @@ async def xread(ctx, args):
             return NULL_ARRAY
         if not await ctx.block(keys, remaining):
             return NULL_ARRAY
+
+
+NO_GROUP = "NOGROUP No such consumer group '%s' for key name '%s'"
+BUSY_GROUP = "BUSYGROUP Consumer Group name already exists"
+MISSING_STREAM = (
+    "ERR The XGROUP subcommand requires the key to exist. Note that for CREATE you may want "
+    "to use the MKSTREAM option to create an empty stream automatically."
+)
+ENTRIES_READ = "ERR value for ENTRIESREAD must be positive or -1"
+
+
+def _text(raw):
+    return raw.decode("utf-8", "replace")
+
+
+def _find_group(ctx, key, name):
+    stream = ctx.db.read(key, Stream)
+    group = None if stream is None else stream.groups.get(name)
+    if group is None:
+        raise RedisError(NO_GROUP % (_text(name), _text(key)))
+    return stream, group
+
+
+def _group_options(args, allow_make):
+    make = False
+    entries_read = None
+    index = 0
+    while index < len(args):
+        option = args[index].upper()
+        if option == b"MKSTREAM" and allow_make:
+            make = True
+            index += 1
+        elif option == b"ENTRIESREAD" and index + 1 < len(args):
+            entries_read = parse_int(args[index + 1], ENTRIES_READ)
+            if entries_read < -1:
+                raise RedisError(ENTRIES_READ)
+            if entries_read == -1:
+                entries_read = None
+            index += 2
+        else:
+            raise RedisError(errors.SYNTAX)
+    return make, entries_read
+
+
+def _group_create(ctx, args):
+    key, name, spec = args[:3]
+    make, entries_read = _group_options(args[3:], True)
+    stream = ctx.db.read(key, Stream)
+    if stream is None and not make:
+        raise RedisError(MISSING_STREAM)
+    if spec == b"$":
+        last_id = (0, 0) if stream is None else stream.last_id
+    else:
+        last_id = parse_id(spec)
+    if stream is None:
+        stream = Stream()
+        ctx.store.set(key, stream)
+    elif name in stream.groups:
+        raise RedisError(BUSY_GROUP)
+    else:
+        ctx.store.touch(key)
+    group = stream.create_group(name, last_id, entries_read)
+    rewritten = [b"XGROUP", b"CREATE", key, name, format_id(last_id)]
+    if make:
+        rewritten.append(b"MKSTREAM")
+    ctx.rewrite(rewritten + [b"ENTRIESREAD", b"%d" % group.entries_read])
+    return OK
+
+
+def _group_set_id(ctx, args):
+    key, name, spec = args[:3]
+    _, entries_read = _group_options(args[3:], False)
+    stream, group = _find_group(ctx, key, name)
+    group.last_id = stream.last_id if spec == b"$" else parse_id(spec)
+    if entries_read is None:
+        entries_read = stream.entries_added - stream.count_after(group.last_id)
+    group.entries_read = entries_read
+    ctx.store.touch(key)
+    ctx.rewrite(
+        [b"XGROUP", b"SETID", key, name, format_id(group.last_id)]
+        + [b"ENTRIESREAD", b"%d" % entries_read]
+    )
+    return OK
+
+
+def _group_destroy(ctx, args):
+    key, name = args
+    stream = ctx.db.read(key, Stream)
+    if stream is None or stream.groups.pop(name, None) is None:
+        ctx.rewrite()
+        return integer(0)
+    ctx.store.touch(key)
+    ctx.store.notify(key)
+    return integer(1)
+
+
+def _group_create_consumer(ctx, args):
+    key, name, consumer = args
+    _, group = _find_group(ctx, key, name)
+    _, created = group.ensure_consumer(consumer, now_ms())
+    if not created:
+        ctx.rewrite()
+        return integer(0)
+    ctx.store.touch(key)
+    return integer(1)
+
+
+def _group_delete_consumer(ctx, args):
+    key, name, consumer = args
+    _, group = _find_group(ctx, key, name)
+    ctx.store.touch(key)
+    return integer(group.delete_consumer(consumer))
+
+
+_GROUP_ACTIONS = {
+    b"CREATE": (_group_create, 3, None),
+    b"SETID": (_group_set_id, 3, None),
+    b"DESTROY": (_group_destroy, 2, 2),
+    b"CREATECONSUMER": (_group_create_consumer, 3, 3),
+    b"DELCONSUMER": (_group_delete_consumer, 3, 3),
+}
+
+
+@command("xgroup", -2, write=True)
+def xgroup(ctx, args):
+    action = _GROUP_ACTIONS.get(args[0].upper())
+    if action is None:
+        raise RedisError("ERR unknown subcommand '%s'. Try XGROUP HELP." % _text(args[0]))
+    handler, minimum, maximum = action
+    count = len(args) - 1
+    if count < minimum or (maximum is not None and count > maximum):
+        raise errors.wrong_args("xgroup|%s" % _text(args[0]).lower())
+    return handler(ctx, args[1:])

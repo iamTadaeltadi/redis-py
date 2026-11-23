@@ -549,3 +549,69 @@ class XPendingTests(GroupCommandTestCase):
         self.assertError(await self.cmd("XPENDING", "s", "g", "-", "+"), "ERR syntax error")
         self.assertError(await self.cmd("XPENDING", "s", "g", "IDLE"), "ERR syntax error")
         self.assertError(await self.cmd("XPENDING", "s", "g", "-", "+", "x"), "ERR value is not an integer")
+
+
+class XAutoClaimTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill(count=5)
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        await self.cmd("XREADGROUP", "GROUP", "g", "alice", "STREAMS", "s", ">")
+        self.logged()
+
+    def owners(self):
+        group = self.group()
+        return {entry_id[0]: group.pending[entry_id].consumer.name for entry_id in group.pending_ids()}
+
+    async def test_claims_idle_entries_in_order(self):
+        reply = await self.cmd("XAUTOCLAIM", "s", "g", "bob", "0", "0", "COUNT", "2")
+        self.assertEqual(reply, [b"3-0", [[b"1-0", [b"n", b"1"]], [b"2-0", [b"n", b"2"]]], []])
+        self.assertEqual(self.owners(), {1: b"bob", 2: b"bob", 3: b"alice", 4: b"alice", 5: b"alice"})
+        self.assertEqual(self.group().pending[(1, 0)].deliveries, 2)
+
+    async def test_cursor_walks_the_whole_list(self):
+        cursor = b"0"
+        seen = []
+        for _ in range(5):
+            cursor, claimed, _ = await self.cmd("XAUTOCLAIM", "s", "g", "bob", "0", cursor, "COUNT", "2", "JUSTID")
+            seen += claimed
+            if cursor == b"0-0":
+                break
+        self.assertEqual(seen, [b"1-0", b"2-0", b"3-0", b"4-0", b"5-0"])
+        self.assertEqual(set(self.owners().values()), {b"bob"})
+        self.assertEqual(self.group().pending[(5, 0)].deliveries, 1)
+
+    async def test_min_idle_time_skips_fresh_entries(self):
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "2-0", "4-0", "JUSTID", "IDLE", "90000")
+        reply = await self.cmd("XAUTOCLAIM", "s", "g", "bob", "60000", "0", "JUSTID")
+        self.assertEqual(reply, [b"0-0", [b"2-0", b"4-0"], []])
+        self.assertEqual(self.owners(), {1: b"alice", 2: b"bob", 3: b"alice", 4: b"bob", 5: b"alice"})
+
+    async def test_deleted_entries_are_reported_and_dropped(self):
+        await self.cmd("XDEL", "s", "2-0", "3-0")
+        reply = await self.cmd("XAUTOCLAIM", "s", "g", "bob", "0", "0", "JUSTID")
+        self.assertEqual(reply, [b"0-0", [b"1-0", b"4-0", b"5-0"], [b"2-0", b"3-0"]])
+        self.assertEqual(sorted(self.owners()), [1, 4, 5])
+
+    async def test_exclusive_start(self):
+        reply = await self.cmd("XAUTOCLAIM", "s", "g", "bob", "0", "(3-0", "JUSTID")
+        self.assertEqual(reply, [b"0-0", [b"4-0", b"5-0"], []])
+
+    async def test_replaying_the_log_gives_the_same_owners(self):
+        await self.cmd("XDEL", "s", "5-0")
+        await self.cmd("XAUTOCLAIM", "s", "g", "bob", "0", "2-0", "COUNT", "10")
+        commands = self.logged()
+        expected = self.owners()
+        await self.cmd("XGROUP", "DESTROY", "s", "g")
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        await self.cmd("XCLAIM", "s", "g", "alice", "0", "1-0", "2-0", "3-0", "4-0", "FORCE", "JUSTID")
+        for command in commands[1:]:
+            await self.cmd(*command)
+        self.assertEqual(self.owners(), expected)
+        self.assertEqual(self.group().pending[(2, 0)].deliveries, 2)
+
+    async def test_errors(self):
+        self.assertError(await self.cmd("XAUTOCLAIM", "s", "ghost", "c", "0", "0"), "NOGROUP")
+        self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "x", "0"), "ERR Invalid min-idle-time argument for XAUTOCLAIM")
+        self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "0", "0", "COUNT", "0"), "ERR COUNT must be > 0")
+        self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "0", "0", "BOGUS"), "ERR syntax error")
+        self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "0", "nope"), "ERR Invalid stream ID")

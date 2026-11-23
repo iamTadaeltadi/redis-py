@@ -378,8 +378,8 @@ def _is_id(raw):
     return head.isdigit() and (not separator or tail.isdigit())
 
 
-def _claim_number(raw, label):
-    message = "ERR Invalid %s argument for XCLAIM" % label
+def _claim_number(raw, label, name="XCLAIM"):
+    message = "ERR Invalid %s argument for %s" % (label, name)
     value = parse_int(raw, message)
     if value < 0:
         raise RedisError(message)
@@ -640,4 +640,66 @@ def xpending(ctx, args):
     for entry_id, owner, idle, deliveries in rows:
         builder.array(4).bulk_string(format_id(entry_id)).bulk_string(owner)
         builder.integer(idle).integer(deliveries)
+    return builder.build()
+
+
+def _autoclaim_options(args):
+    count = 100
+    just_id = False
+    index = 0
+    while index < len(args):
+        option = args[index].upper()
+        if option == b"JUSTID":
+            just_id = True
+            index += 1
+        elif option == b"COUNT" and index + 1 < len(args):
+            count = parse_int(args[index + 1])
+            if count < 1:
+                raise RedisError("ERR COUNT must be > 0")
+            index += 2
+        else:
+            raise RedisError(errors.SYNTAX)
+    return count, just_id
+
+
+@command("xautoclaim", -6, write=True)
+def xautoclaim(ctx, args):
+    key, name, consumer_name = args[:3]
+    min_idle = _claim_number(args[3], "min-idle-time", "XAUTOCLAIM")
+    start = _range_bound(args[4], False)
+    count, just_id = _autoclaim_options(args[5:])
+    stream, group = _require_group(ctx, key, name)
+    now = now_ms()
+    propagation = []
+    consumer, created = group.ensure_consumer(consumer_name, now)
+    if created:
+        propagation.append([b"XGROUP", b"CREATECONSUMER", key, name, consumer_name])
+    consumer.seen_at = now
+    ids = group.pending_ids(start)
+    attempts = count * 10
+    claimed = []
+    deleted = []
+    index = 0
+    while index < len(ids) and attempts > 0 and len(claimed) + len(deleted) < count:
+        attempts -= 1
+        entry_id = ids[index]
+        index += 1
+        pending = group.pending[entry_id]
+        if stream.get(entry_id) is None:
+            group.ack(entry_id)
+            deleted.append(entry_id)
+        elif now - pending.delivered_at < min_idle:
+            continue
+        else:
+            deliveries = pending.deliveries + (0 if just_id else 1)
+            pending = group.deliver(entry_id, consumer, now, deliveries)
+            consumer.active_at = now
+            claimed.append(entry_id)
+        propagation.append(_claim_command(key, name, consumer_name, entry_id, pending, group.last_id))
+    next_id = ids[index] if index < len(ids) else (0, 0)
+    ctx.store.touch(key)
+    ctx.rewrite(*propagation)
+    builder = RespBuilder().array(3).bulk_string(format_id(next_id))
+    builder.raw(_write_claimed(stream, claimed, just_id))
+    builder.array_bulk_strings([format_id(entry_id) for entry_id in deleted])
     return builder.build()

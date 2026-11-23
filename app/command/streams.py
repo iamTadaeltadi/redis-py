@@ -592,3 +592,52 @@ def xack(ctx, args):
     else:
         ctx.rewrite()
     return integer(acknowledged)
+
+
+def _pending_summary(group):
+    ids = group.pending_ids()
+    if not ids:
+        return RespBuilder().array(4).integer(0).null_bulk_string().null_bulk_string().null_array().build()
+    owners = sorted(name for name, consumer in group.consumers.items() if consumer.pending)
+    builder = RespBuilder().array(4).integer(len(ids))
+    builder.bulk_string(format_id(ids[0])).bulk_string(format_id(ids[-1])).array(len(owners))
+    for name in owners:
+        builder.array_bulk_strings([name, b"%d" % len(group.consumers[name].pending)])
+    return builder.build()
+
+
+@command("xpending", -3)
+def xpending(ctx, args):
+    _, group = _require_group(ctx, args[0], args[1])
+    rest = args[2:]
+    if not rest:
+        return _pending_summary(group)
+    min_idle = 0
+    if rest[0].upper() == b"IDLE":
+        if len(rest) < 2:
+            raise RedisError(errors.SYNTAX)
+        min_idle = parse_int(rest[1])
+        rest = rest[2:]
+    if len(rest) not in (3, 4):
+        raise RedisError(errors.SYNTAX)
+    start, end = _range_bound(rest[0], False), _range_bound(rest[1], True)
+    count = max(parse_int(rest[2]), 0)
+    consumer = None
+    if len(rest) == 4:
+        consumer = group.consumers.get(rest[3])
+        if consumer is None:
+            return RespBuilder().empty_array().build()
+    now = now_ms()
+    rows = []
+    for entry_id in group.pending_ids(start, end, consumer):
+        if len(rows) >= count:
+            break
+        pending = group.pending[entry_id]
+        idle = max(now - pending.delivered_at, 0)
+        if idle >= min_idle:
+            rows.append((entry_id, pending.consumer.name, idle, pending.deliveries))
+    builder = RespBuilder().array(len(rows))
+    for entry_id, owner, idle, deliveries in rows:
+        builder.array(4).bulk_string(format_id(entry_id)).bulk_string(owner)
+        builder.integer(idle).integer(deliveries)
+    return builder.build()

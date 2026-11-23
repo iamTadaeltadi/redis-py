@@ -495,3 +495,57 @@ class XAckTests(GroupCommandTestCase):
         self.assertEqual(self.logged(), [])
         await self.cmd("XACK", "s", "g", "1-0")
         self.assertEqual(self.logged(), [[b"XACK", b"s", b"g", b"1-0"]])
+
+
+class XPendingTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill(count=4)
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        await self.cmd("XREADGROUP", "GROUP", "g", "bob", "COUNT", "1", "STREAMS", "s", ">")
+        await self.cmd("XREADGROUP", "GROUP", "g", "alice", "COUNT", "2", "STREAMS", "s", ">")
+
+    def rows(self, reply):
+        return [(row[0], row[1], row[3]) for row in reply]
+
+    async def test_summary(self):
+        self.assertEqual(
+            await self.cmd("XPENDING", "s", "g"),
+            [3, b"1-0", b"3-0", [[b"alice", b"2"], [b"bob", b"1"]]],
+        )
+
+    async def test_summary_of_an_idle_group(self):
+        await self.cmd("XGROUP", "CREATE", "s", "quiet", "$")
+        self.assertEqual(await self.cmd("XPENDING", "s", "quiet"), [0, None, None, None])
+
+    async def test_extended_form_lists_entries(self):
+        reply = await self.cmd("XPENDING", "s", "g", "-", "+", "10")
+        self.assertEqual(
+            self.rows(reply), [(b"1-0", b"bob", 1), (b"2-0", b"alice", 1), (b"3-0", b"alice", 1)]
+        )
+        self.assertTrue(all(0 <= row[2] < 5000 for row in reply))
+
+    async def test_range_count_and_consumer_filters(self):
+        self.assertEqual(self.rows(await self.cmd("XPENDING", "s", "g", "-", "+", "2")), [
+            (b"1-0", b"bob", 1), (b"2-0", b"alice", 1),
+        ])
+        self.assertEqual(self.rows(await self.cmd("XPENDING", "s", "g", "(1-0", "2", "10")), [
+            (b"2-0", b"alice", 1),
+        ])
+        self.assertEqual(self.rows(await self.cmd("XPENDING", "s", "g", "-", "+", "10", "bob")), [
+            (b"1-0", b"bob", 1),
+        ])
+        self.assertEqual(await self.cmd("XPENDING", "s", "g", "-", "+", "10", "nobody"), [])
+        self.assertEqual(await self.cmd("XPENDING", "s", "g", "-", "+", "0"), [])
+
+    async def test_idle_filter(self):
+        await self.cmd("XCLAIM", "s", "g", "bob", "0", "1-0", "JUSTID", "IDLE", "90000")
+        reply = await self.cmd("XPENDING", "s", "g", "IDLE", "60000", "-", "+", "10")
+        self.assertEqual(self.rows(reply), [(b"1-0", b"bob", 1)])
+        self.assertGreaterEqual(reply[0][2], 90000)
+
+    async def test_errors(self):
+        self.assertError(await self.cmd("XPENDING", "s", "ghost"), "NOGROUP No such key 's' or consumer group")
+        self.assertError(await self.cmd("XPENDING", "nokey", "g"), "NOGROUP")
+        self.assertError(await self.cmd("XPENDING", "s", "g", "-", "+"), "ERR syntax error")
+        self.assertError(await self.cmd("XPENDING", "s", "g", "IDLE"), "ERR syntax error")
+        self.assertError(await self.cmd("XPENDING", "s", "g", "-", "+", "x"), "ERR value is not an integer")

@@ -465,3 +465,33 @@ class XReadGroupTests(GroupCommandTestCase):
         await self.cmd("MULTI")
         await self.read("alice", "BLOCK", "0")
         self.assertEqual(await self.cmd("EXEC"), [None])
+
+
+class XAckTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        await self.cmd("XREADGROUP", "GROUP", "g", "alice", "STREAMS", "s", ">")
+        self.logged()
+
+    async def test_ack_removes_pending_entries(self):
+        self.assertEqual(await self.cmd("XACK", "s", "g", "1-0", "3-0", "9-9"), 2)
+        self.assertEqual(self.group().pending_ids(), [(2, 0)])
+        self.assertEqual(self.group().consumers[b"alice"].pending, {(2, 0)})
+        self.assertEqual(await self.cmd("XACK", "s", "g", "1-0"), 0)
+        self.assertEqual(
+            await self.cmd("XREADGROUP", "GROUP", "g", "alice", "STREAMS", "s", "0"),
+            [[b"s", [[b"2-0", [b"n", b"2"]]]]],
+        )
+
+    async def test_missing_key_or_group_acks_nothing(self):
+        self.assertEqual(await self.cmd("XACK", "nokey", "g", "1-0"), 0)
+        self.assertEqual(await self.cmd("XACK", "s", "ghost", "1-0"), 0)
+        self.assertError(await self.cmd("XACK", "s", "g", "bad"), "ERR Invalid stream ID")
+        self.assertEqual(self.group().pending_ids(), [(1, 0), (2, 0), (3, 0)])
+
+    async def test_only_effective_acks_are_logged(self):
+        await self.cmd("XACK", "s", "g", "9-9")
+        self.assertEqual(self.logged(), [])
+        await self.cmd("XACK", "s", "g", "1-0")
+        self.assertEqual(self.logged(), [[b"XACK", b"s", b"g", b"1-0"]])

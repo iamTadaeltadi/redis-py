@@ -579,3 +579,16 @@ async def xreadgroup(ctx, args):
             return NULL_ARRAY
         if not await ctx.block(keys, remaining):
             return NULL_ARRAY
+
+
+@command("xack", -4, write=True)
+def xack(ctx, args):
+    ids = [parse_id(raw) for raw in args[2:]]
+    stream = ctx.db.read(args[0], Stream)
+    group = None if stream is None else stream.groups.get(args[1])
+    acknowledged = 0 if group is None else sum(1 for entry_id in ids if group.ack(entry_id))
+    if acknowledged:
+        ctx.store.touch(args[0])
+    else:
+        ctx.rewrite()
+    return integer(acknowledged)

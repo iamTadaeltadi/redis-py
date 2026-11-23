@@ -144,14 +144,15 @@ def xtrim(ctx, args):
     return integer(0 if stream is None else stream.trim(threshold))
 
 UNBALANCED = (
-    "ERR Unbalanced 'xread' list of streams: "
-    "for each stream key an ID or '$' must be specified."
+    "ERR Unbalanced '%s' list of streams: "
+    "for each stream key an ID or '%s' must be specified."
 )
 
 
-def _parse_xread(args):
+def _parse_xread(args, group=False):
     count = None
     block = None
+    no_ack = False
     index = 0
     while index < len(args):
         option = args[index].upper()
@@ -163,12 +164,15 @@ def _parse_xread(args):
             if block < 0:
                 raise RedisError(errors.NEGATIVE_TIMEOUT)
             index += 2
+        elif option == b"NOACK" and group:
+            no_ack = True
+            index += 1
         elif option == b"STREAMS":
             names = args[index + 1:]
             if not names or len(names) % 2:
-                raise RedisError(UNBALANCED)
+                raise RedisError(UNBALANCED % (("xreadgroup", ">") if group else ("xread", "$")))
             half = len(names) // 2
-            return count, block, names[:half], names[half:]
+            return count, block, no_ack, names[:half], names[half:]
         else:
             raise RedisError(errors.SYNTAX)
     raise RedisError(errors.SYNTAX)
@@ -197,7 +201,7 @@ def _read(ctx, keys, cursors, count):
 
 @command("xread", -4)
 async def xread(ctx, args):
-    count, block, keys, specs = _parse_xread(args)
+    count, block, _, keys, specs = _parse_xread(args)
     cursors = _cursors(ctx, keys, specs)
     deadline = time.monotonic() + block / 1000 if block else None
     while True:
@@ -474,3 +478,104 @@ def xclaim(ctx, args):
     ctx.store.touch(key)
     ctx.rewrite(*propagation)
     return _write_claimed(stream, claimed, just_id)
+
+
+NO_GROUP_READ = "NOGROUP No such key '%s' or consumer group '%s' in XREADGROUP with GROUP option"
+DOLLAR_ID = (
+    "ERR The $ ID is meaningless in the context of XREADGROUP: you want to read the history of "
+    "this consumer by specifying a proper ID, or use the > ID to get new messages. The $ ID would "
+    "just return an empty result set."
+)
+
+
+def _read_group(ctx, key, name):
+    stream = ctx.db.read(key, Stream)
+    group = None if stream is None else stream.groups.get(name)
+    if group is None:
+        raise RedisError(NO_GROUP_READ % (_text(key), _text(name)))
+    return stream, group
+
+
+def _set_id_command(key, name, group):
+    return [
+        b"XGROUP", b"SETID", key, name, format_id(group.last_id),
+        b"ENTRIESREAD", b"%d" % group.entries_read,
+    ]
+
+
+def _deliver_new(key, name, stream, group, consumer, count, no_ack, now, propagation):
+    entries = stream.after(group.last_id, count)
+    if not entries:
+        return entries
+    for entry_id, _ in entries:
+        group.last_id = entry_id
+        if no_ack:
+            continue
+        pending = group.deliver(entry_id, consumer, now, 1)
+        propagation.append(_claim_command(key, name, consumer.name, entry_id, pending, entry_id))
+    group.entries_read += len(entries)
+    consumer.active_at = now
+    propagation.append(_set_id_command(key, name, group))
+    return entries
+
+
+def _deliver_history(key, name, stream, group, consumer, cursor, count, now, propagation):
+    ids = [entry_id for entry_id in group.pending_ids(consumer=consumer) if entry_id > cursor]
+    entries = []
+    for entry_id in ids if count is None else ids[:count]:
+        pending = group.deliver(entry_id, consumer, now)
+        propagation.append(
+            _claim_command(key, name, consumer.name, entry_id, pending, group.last_id)
+        )
+        entries.append((entry_id, stream.get(entry_id)))
+    return entries
+
+
+@command("xreadgroup", -7, write=True)
+async def xreadgroup(ctx, args):
+    if args[0].upper() != b"GROUP":
+        raise RedisError(errors.SYNTAX)
+    name, consumer_name = args[1], args[2]
+    count, block, no_ack, keys, specs = _parse_xread(args[3:], True)
+    count = count if count and count > 0 else None
+    cursors = []
+    for key, spec in zip(keys, specs):
+        _read_group(ctx, key, name)
+        if spec == b"$":
+            raise RedisError(DOLLAR_ID)
+        cursors.append(None if spec == b">" else parse_id(spec))
+    deadline = time.monotonic() + block / 1000 if block else None
+    created = []
+    while True:
+        now = now_ms()
+        delivered = []
+        results = []
+        for key, cursor in zip(keys, cursors):
+            stream, group = _read_group(ctx, key, name)
+            consumer, is_new = group.ensure_consumer(consumer_name, now)
+            if is_new:
+                created.append([b"XGROUP", b"CREATECONSUMER", key, name, consumer_name])
+            consumer.seen_at = now
+            if cursor is not None:
+                history = _deliver_history(
+                    key, name, stream, group, consumer, cursor, count, now, delivered
+                )
+                results.append((key, history))
+                continue
+            entries = _deliver_new(key, name, stream, group, consumer, count, no_ack, now, delivered)
+            if entries:
+                ctx.store.touch(key)
+                results.append((key, entries))
+        ctx.rewrite(*(created + delivered))
+        if results:
+            builder = RespBuilder().array(len(results))
+            for key, entries in results:
+                _write_entries(builder.array(2).bulk_string(key), entries)
+            return builder.build()
+        if block is None or not ctx.can_block:
+            return NULL_ARRAY
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            return NULL_ARRAY
+        if not await ctx.block(keys, remaining):
+            return NULL_ARRAY

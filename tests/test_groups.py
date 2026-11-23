@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 
 from app.store import Stream
@@ -313,3 +314,154 @@ class XClaimTests(GroupCommandTestCase):
         self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "1-0", "IDLE"), "ERR syntax error")
         self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "1-0", "IDLE", "-1"), "ERR Invalid IDLE")
         self.assertError(await self.cmd("XCLAIM", "s", "g", "a", "0", "1-0", "BOGUS", "1"), "ERR syntax error")
+
+
+class XReadGroupTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill()
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        self.logged()
+
+    async def read(self, consumer, *options, start=">", client=None):
+        return await self.cmd(
+            "XREADGROUP", "GROUP", "g", consumer, *options, "STREAMS", "s", start, client=client
+        )
+
+    async def test_new_entries_are_delivered_once(self):
+        self.assertEqual(
+            await self.read("alice", "COUNT", "2"),
+            [[b"s", [[b"1-0", [b"n", b"1"]], [b"2-0", [b"n", b"2"]]]]],
+        )
+        self.assertEqual(await self.read("bob"), [[b"s", [[b"3-0", [b"n", b"3"]]]]])
+        self.assertIsNone(await self.read("alice"))
+        group = self.group()
+        self.assertEqual((group.last_id, group.entries_read), ((3, 0), 3))
+        self.assertEqual(group.consumers[b"alice"].pending, {(1, 0), (2, 0)})
+        self.assertEqual(group.consumers[b"bob"].pending, {(3, 0)})
+        self.assertEqual(group.pending[(1, 0)].deliveries, 1)
+
+    async def test_history_returns_the_consumers_own_pending_entries(self):
+        await self.read("alice", "COUNT", "2")
+        await self.read("bob")
+        self.assertEqual(
+            await self.read("alice", start="0"),
+            [[b"s", [[b"1-0", [b"n", b"1"]], [b"2-0", [b"n", b"2"]]]]],
+        )
+        self.assertEqual(await self.read("alice", start="1-0"), [[b"s", [[b"2-0", [b"n", b"2"]]]]])
+        self.assertEqual(await self.read("alice", "COUNT", "1", start="0"), [[b"s", [[b"1-0", [b"n", b"1"]]]]])
+        self.assertEqual(await self.read("carol", start="0"), [[b"s", []]])
+        self.assertEqual(self.group().pending[(1, 0)].deliveries, 3)
+        self.assertEqual(self.group().pending[(3, 0)].deliveries, 1)
+
+    async def test_history_shows_deleted_entries_without_fields(self):
+        await self.read("alice")
+        await self.cmd("XDEL", "s", "2-0")
+        reply = await self.read("alice", start="0")
+        self.assertEqual(reply[0][1][1], [b"2-0", None])
+
+    async def test_noack_skips_the_pending_list(self):
+        self.assertEqual(len((await self.read("alice", "NOACK"))[0][1]), 3)
+        self.assertEqual(self.group().pending, {})
+        self.assertEqual(self.group().last_id, (3, 0))
+
+    async def test_group_created_at_the_tail_only_sees_later_entries(self):
+        await self.cmd("XGROUP", "CREATE", "s", "late", "$")
+        read = ("XREADGROUP", "GROUP", "late", "c", "STREAMS", "s", ">")
+        self.assertIsNone(await self.cmd(*read))
+        await self.cmd("XADD", "s", "4-0", "n", "4")
+        self.assertEqual(await self.cmd(*read), [[b"s", [[b"4-0", [b"n", b"4"]]]]])
+
+    async def test_rewound_group_reassigns_pending_entries(self):
+        await self.read("alice")
+        await self.cmd("XGROUP", "SETID", "s", "g", "0")
+        await self.read("bob", "COUNT", "1")
+        self.assertIs(self.group().pending[(1, 0)].consumer, self.group().consumers[b"bob"])
+        self.assertEqual(self.group().consumers[b"alice"].pending, {(2, 0), (3, 0)})
+
+    async def test_several_streams(self):
+        await self.cmd("XADD", "t", "9-0", "x", "y")
+        await self.cmd("XGROUP", "CREATE", "t", "g", "0")
+        reply = await self.cmd("XREADGROUP", "GROUP", "g", "c", "COUNT", "1", "STREAMS", "s", "t", ">", ">")
+        self.assertEqual(reply, [[b"s", [[b"1-0", [b"n", b"1"]]]], [b"t", [[b"9-0", [b"x", b"y"]]]]])
+
+    async def test_block_waits_for_new_entries(self):
+        await self.read("alice")
+        waiting = asyncio.create_task(self.read("alice", "BLOCK", "0"))
+        await asyncio.sleep(0.01)
+        self.assertFalse(waiting.done())
+        await self.cmd("XADD", "s", "4-0", "n", "4", client=self.new_client())
+        self.assertEqual(await asyncio.wait_for(waiting, 1), [[b"s", [[b"4-0", [b"n", b"4"]]]]])
+        self.assertEqual(self.group().pending[(4, 0)].consumer.name, b"alice")
+
+    async def test_blocked_consumers_share_new_entries(self):
+        await self.read("alice")
+        first = self.new_client()
+        second = self.new_client()
+        one = asyncio.create_task(self.read("one", "BLOCK", "0", "COUNT", "1", client=first))
+        two = asyncio.create_task(self.read("two", "BLOCK", "0", "COUNT", "1", client=second))
+        await asyncio.sleep(0.01)
+        await self.cmd("XADD", "s", "4-0", "n", "4")
+        await self.cmd("XADD", "s", "5-0", "n", "5")
+        replies = await asyncio.wait_for(asyncio.gather(one, two), 1)
+        self.assertEqual(sorted(reply[0][1][0][0] for reply in replies), [b"4-0", b"5-0"])
+
+    async def test_block_times_out(self):
+        await self.read("alice")
+        self.assertIsNone(await self.read("alice", "BLOCK", "20"))
+
+    async def test_block_fails_when_the_group_is_destroyed(self):
+        await self.read("alice")
+        waiting = asyncio.create_task(self.read("alice", "BLOCK", "0"))
+        await asyncio.sleep(0.01)
+        await self.cmd("XGROUP", "DESTROY", "s", "g", client=self.new_client())
+        self.assertError(await asyncio.wait_for(waiting, 1), "NOGROUP")
+
+    async def test_errors(self):
+        self.assertError(await self.read("alice", start="$"), "ERR The $ ID is meaningless")
+        self.assertError(
+            await self.cmd("XREADGROUP", "GROUP", "ghost", "c", "STREAMS", "s", ">"),
+            "NOGROUP No such key 's' or consumer group 'ghost' in XREADGROUP",
+        )
+        self.assertError(
+            await self.cmd("XREADGROUP", "GROUP", "g", "c", "STREAMS", "s", "t", ">"),
+            "ERR Unbalanced 'xreadgroup' list of streams",
+        )
+        self.assertError(await self.cmd("XREADGROUP", "GRP", "g", "c", "STREAMS", "s", ">"), "ERR syntax error")
+        self.assertError(await self.cmd("XREAD", "NOACK", "STREAMS", "s", "0"), "ERR syntax error")
+
+    async def test_deliveries_are_logged_as_claims(self):
+        await self.read("alice", "COUNT", "1")
+        commands = self.logged()
+        self.assertEqual(commands[0], [b"XGROUP", b"CREATECONSUMER", b"s", b"g", b"alice"])
+        self.assertEqual(commands[1][:6], [b"XCLAIM", b"s", b"g", b"alice", b"0", b"1-0"])
+        self.assertEqual(commands[1][8:], [b"RETRYCOUNT", b"1", b"FORCE", b"JUSTID", b"LASTID", b"1-0"])
+        self.assertEqual(commands[2], [b"XGROUP", b"SETID", b"s", b"g", b"1-0", b"ENTRIESREAD", b"1"])
+
+    async def test_replaying_the_log_rebuilds_group_state(self):
+        await self.read("alice", "COUNT", "2")
+        await self.read("bob", "NOACK")
+        await self.read("alice", start="1-0")
+        commands = self.logged()
+        await self.cmd("XGROUP", "DESTROY", "s", "g")
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        for command in commands:
+            await self.cmd(*command)
+        group = self.group()
+        self.assertEqual((group.last_id, group.entries_read), ((3, 0), 3))
+        self.assertEqual(sorted(group.consumers), [b"alice", b"bob"])
+        self.assertEqual(
+            {entry_id: entry.deliveries for entry_id, entry in group.pending.items()},
+            {(1, 0): 1, (2, 0): 2},
+        )
+
+    async def test_nothing_is_logged_when_nothing_is_delivered(self):
+        await self.read("alice")
+        self.logged()
+        self.assertIsNone(await self.read("alice"))
+        self.assertEqual(self.logged(), [])
+
+    async def test_does_not_block_inside_a_transaction(self):
+        await self.read("alice")
+        await self.cmd("MULTI")
+        await self.read("alice", "BLOCK", "0")
+        self.assertEqual(await self.cmd("EXEC"), [None])

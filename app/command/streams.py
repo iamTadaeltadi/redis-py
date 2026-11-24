@@ -3,7 +3,7 @@ import time
 from app import errors
 from app.command.registry import command
 from app.errors import RedisError
-from app.resp.response import NULL_ARRAY, NULL_BULK, OK, RespBuilder, bulk, integer
+from app.resp.response import NULL_ARRAY, NULL_BULK, OK, RespBuilder, bulk, encode, integer
 from app.store import Stream
 from app.store.stream import INVALID_ID, MAX_PART, format_id, parse_id
 from app.util import now_ms, parse_int
@@ -703,3 +703,127 @@ def xautoclaim(ctx, args):
     builder.raw(_write_claimed(stream, claimed, just_id))
     builder.array_bulk_strings([format_id(entry_id) for entry_id in deleted])
     return builder.build()
+
+
+def _info_entry(entry):
+    return None if entry is None else [format_id(entry[0]), entry[1]]
+
+
+def _info_stream(ctx, args):
+    if len(args) != 1:
+        raise RedisError(errors.SYNTAX)
+    stream = _existing_stream(ctx, args[0])
+    entries = stream.entries
+    return encode(
+        [
+            b"length", len(stream),
+            b"radix-tree-keys", 1,
+            b"radix-tree-nodes", 2,
+            b"last-generated-id", format_id(stream.last_id),
+            b"max-deleted-entry-id", format_id(stream.max_deleted_id),
+            b"entries-added", stream.entries_added,
+            b"recorded-first-entry-id", format_id(stream.first_id),
+            b"groups", len(stream.groups),
+            b"first-entry", _info_entry(entries[0] if entries else None),
+            b"last-entry", _info_entry(entries[-1] if entries else None),
+        ]
+    )
+
+
+def _info_groups(ctx, args):
+    if len(args) != 1:
+        raise RedisError(errors.SYNTAX)
+    stream = _existing_stream(ctx, args[0])
+    rows = []
+    for name in sorted(stream.groups):
+        group = stream.groups[name]
+        rows.append(
+            [
+                b"name", name,
+                b"consumers", len(group.consumers),
+                b"pending", len(group.pending),
+                b"last-delivered-id", format_id(group.last_id),
+                b"entries-read", group.entries_read,
+                b"lag", stream.count_after(group.last_id),
+            ]
+        )
+    return encode(rows)
+
+
+def _info_consumers(ctx, args):
+    if len(args) != 2:
+        raise RedisError(errors.SYNTAX)
+    _existing_stream(ctx, args[0])
+    _, group = _find_group(ctx, args[0], args[1])
+    now = now_ms()
+    rows = []
+    for name in sorted(group.consumers):
+        consumer = group.consumers[name]
+        inactive = -1 if consumer.active_at < 0 else max(now - consumer.active_at, 0)
+        rows.append(
+            [
+                b"name", name,
+                b"pending", len(consumer.pending),
+                b"idle", max(now - consumer.seen_at, 0),
+                b"inactive", inactive,
+            ]
+        )
+    return encode(rows)
+
+
+def _existing_stream(ctx, key):
+    stream = ctx.db.read(key, Stream)
+    if stream is None:
+        raise RedisError(errors.NO_SUCH_KEY)
+    return stream
+
+
+_INFO_ACTIONS = {b"STREAM": _info_stream, b"GROUPS": _info_groups, b"CONSUMERS": _info_consumers}
+
+
+@command("xinfo", -3)
+def xinfo(ctx, args):
+    handler = _INFO_ACTIONS.get(args[0].upper())
+    if handler is None:
+        raise RedisError("ERR unknown subcommand '%s'. Try XINFO HELP." % _text(args[0]))
+    return handler(ctx, args[1:])
+
+
+SETID_SMALLER = "ERR The ID specified in XSETID is smaller than the target stream top item"
+SETID_ADDED = "ERR The entries_added specified in XSETID is smaller than the target stream length"
+SETID_DELETED = "ERR The ID specified in XSETID is smaller than the provided max_deleted_entry_id"
+
+
+@command("xsetid", -3, write=True)
+def xsetid(ctx, args):
+    last_id = parse_id(args[1])
+    entries_added = None
+    max_deleted = None
+    index = 2
+    while index < len(args):
+        option = args[index].upper()
+        if index + 1 >= len(args):
+            raise RedisError(errors.SYNTAX)
+        if option == b"ENTRIESADDED":
+            entries_added = parse_int(args[index + 1])
+            if entries_added < 0:
+                raise RedisError("ERR entries_added must be positive")
+        elif option == b"MAXDELETEDID":
+            max_deleted = parse_id(args[index + 1])
+            if max_deleted > last_id:
+                raise RedisError(SETID_DELETED)
+        else:
+            raise RedisError(errors.SYNTAX)
+        index += 2
+    stream = _existing_stream(ctx, args[0])
+    if stream.entries and last_id < stream.entries[-1][0]:
+        raise RedisError(SETID_SMALLER)
+    if entries_added is not None and entries_added < len(stream):
+        raise RedisError(SETID_ADDED)
+    stream.last_id = last_id
+    if entries_added is not None:
+        stream.entries_added = entries_added
+    if max_deleted is not None:
+        stream.max_deleted_id = max_deleted
+    ctx.store.touch(args[0])
+    return OK

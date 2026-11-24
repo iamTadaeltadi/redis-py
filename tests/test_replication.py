@@ -194,6 +194,25 @@ class ReplicationLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(replica.deps.stores[6].get(b"k"))
         self.assertEqual(replica.deps.stores[7].get(b"k").value, b"six")
 
+    async def test_replica_follows_consumer_group_state(self):
+        replica = await self.start_replica()
+        for sequence in (1, 2, 3):
+            await self.on_master("XADD", "s", "%d-0" % sequence, "n", sequence)
+        await self.on_master("XGROUP", "CREATE", "s", "g", "0")
+        await self.on_master("XREADGROUP", "GROUP", "g", "alice", "COUNT", "2", "STREAMS", "s", ">")
+        await self.on_master("XACK", "s", "g", "1-0")
+        await self.on_master("XAUTOCLAIM", "s", "g", "bob", "0", "0")
+        await self.on_master("SET", "done", "1")
+        await self.until(lambda: replica.deps.store.get(b"done") is not None)
+        ours = self.master.deps.store.get(b"s").value.groups[b"g"]
+        theirs = replica.deps.store.get(b"s").value.groups[b"g"]
+        self.assertEqual((theirs.last_id, theirs.entries_read), (ours.last_id, ours.entries_read))
+        self.assertEqual(sorted(theirs.consumers), [b"alice", b"bob"])
+        self.assertEqual(theirs.pending_ids(), [(2, 0)])
+        pending = theirs.pending[(2, 0)]
+        self.assertEqual((pending.consumer.name, pending.deliveries), (b"bob", 2))
+        self.assertEqual(pending.delivered_at, ours.pending[(2, 0)].delivered_at)
+
     async def test_wait_is_acknowledged_by_a_live_replica(self):
         await self.start_replica()
         await self.on_master("SET", "k", "v")

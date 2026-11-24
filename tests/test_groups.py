@@ -615,3 +615,82 @@ class XAutoClaimTests(GroupCommandTestCase):
         self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "0", "0", "COUNT", "0"), "ERR COUNT must be > 0")
         self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "0", "0", "BOGUS"), "ERR syntax error")
         self.assertError(await self.cmd("XAUTOCLAIM", "s", "g", "c", "0", "nope"), "ERR Invalid stream ID")
+
+
+def as_map(flat):
+    return dict(zip(flat[::2], flat[1::2]))
+
+
+class XInfoTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill(count=4)
+        await self.cmd("XDEL", "s", "1-0")
+        await self.cmd("XGROUP", "CREATE", "s", "g", "0")
+        await self.cmd("XGROUP", "CREATE", "s", "tail", "$")
+        await self.cmd("XREADGROUP", "GROUP", "g", "alice", "COUNT", "2", "STREAMS", "s", ">")
+        await self.cmd("XGROUP", "CREATECONSUMER", "s", "g", "idle")
+
+    async def test_stream(self):
+        info = as_map(await self.cmd("XINFO", "STREAM", "s"))
+        self.assertEqual(info[b"length"], 3)
+        self.assertEqual(info[b"last-generated-id"], b"4-0")
+        self.assertEqual(info[b"max-deleted-entry-id"], b"1-0")
+        self.assertEqual(info[b"entries-added"], 4)
+        self.assertEqual(info[b"recorded-first-entry-id"], b"2-0")
+        self.assertEqual(info[b"groups"], 2)
+        self.assertEqual(info[b"first-entry"], [b"2-0", [b"n", b"2"]])
+        self.assertEqual(info[b"last-entry"], [b"4-0", [b"n", b"4"]])
+
+    async def test_empty_stream(self):
+        await self.cmd("XGROUP", "CREATE", "empty", "g", "$", "MKSTREAM")
+        info = as_map(await self.cmd("XINFO", "STREAM", "empty"))
+        self.assertEqual((info[b"length"], info[b"first-entry"], info[b"last-entry"]), (0, None, None))
+        self.assertEqual(info[b"recorded-first-entry-id"], b"0-0")
+
+    async def test_groups(self):
+        first, second = [as_map(row) for row in await self.cmd("XINFO", "GROUPS", "s")]
+        self.assertEqual(
+            first,
+            {
+                b"name": b"g", b"consumers": 2, b"pending": 2,
+                b"last-delivered-id": b"3-0", b"entries-read": 3, b"lag": 1,
+            },
+        )
+        self.assertEqual((second[b"name"], second[b"lag"], second[b"entries-read"]), (b"tail", 0, 4))
+
+    async def test_consumers(self):
+        alice, idle = [as_map(row) for row in await self.cmd("XINFO", "CONSUMERS", "s", "g")]
+        self.assertEqual((alice[b"name"], alice[b"pending"]), (b"alice", 2))
+        self.assertTrue(0 <= alice[b"idle"] < 5000 and 0 <= alice[b"inactive"] < 5000)
+        self.assertEqual((idle[b"name"], idle[b"pending"], idle[b"inactive"]), (b"idle", 0, -1))
+        self.assertEqual(await self.cmd("XINFO", "CONSUMERS", "s", "tail"), [])
+
+    async def test_errors(self):
+        self.assertError(await self.cmd("XINFO", "STREAM", "nokey"), "ERR no such key")
+        self.assertError(await self.cmd("XINFO", "GROUPS", "nokey"), "ERR no such key")
+        self.assertError(await self.cmd("XINFO", "CONSUMERS", "s", "ghost"), "NOGROUP")
+        self.assertError(await self.cmd("XINFO", "CONSUMERS", "s"), "ERR syntax error")
+        self.assertError(await self.cmd("XINFO", "BOGUS", "s"), "ERR unknown subcommand")
+        self.assertError(await self.cmd("XINFO", "STREAM", "s", "FULL"), "ERR syntax error")
+
+
+class XSetIdTests(GroupCommandTestCase):
+    async def asyncSetUp(self):
+        await self.fill()
+
+    async def test_moves_the_last_id_forward(self):
+        self.assertEqual(await self.cmd("XSETID", "s", "9-0"), "OK")
+        self.assertError(await self.cmd("XADD", "s", "5-0", "a", "b"), "ERR The ID specified in XADD")
+        self.assertEqual(await self.cmd("XADD", "s", "9-1", "a", "b"), b"9-1")
+
+    async def test_sets_the_counters(self):
+        await self.cmd("XSETID", "s", "3-0", "ENTRIESADDED", "10", "MAXDELETEDID", "2-5")
+        info = as_map(await self.cmd("XINFO", "STREAM", "s"))
+        self.assertEqual((info[b"entries-added"], info[b"max-deleted-entry-id"]), (10, b"2-5"))
+
+    async def test_rejects_inconsistent_values(self):
+        self.assertError(await self.cmd("XSETID", "s", "2-0"), "ERR The ID specified in XSETID is smaller")
+        self.assertError(await self.cmd("XSETID", "s", "3-0", "ENTRIESADDED", "2"), "ERR The entries_added")
+        self.assertError(await self.cmd("XSETID", "s", "3-0", "MAXDELETEDID", "4-0"), "ERR The ID specified")
+        self.assertError(await self.cmd("XSETID", "nokey", "1-0"), "ERR no such key")
+        self.assertError(await self.cmd("XSETID", "s", "3-0", "ENTRIESADDED"), "ERR syntax error")

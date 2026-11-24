@@ -203,6 +203,20 @@ class AppendOnlyServerTests(ServerTestCase):
         self.assertEqual(await restarted.call("LRANGE", "l", "0", "-1"), [b"b"])
         self.assertEqual(await restarted.call("CONFIG", "GET", "appendonly"), [b"appendonly", b"yes"])
 
+    async def test_consumer_groups_are_replayed(self):
+        connection = await self.connect()
+        await connection.call("XADD", "s", "1-0", "a", "b")
+        await connection.call("XADD", "s", "2-0", "a", "b")
+        await connection.call("XGROUP", "CREATE", "s", "g", "0")
+        await connection.call("XREADGROUP", "GROUP", "g", "alice", "STREAMS", "s", ">")
+        await connection.call("XACK", "s", "g", "1-0")
+        await self.server.close()
+        restarted = await self.connect(await self.start_server())
+        self.assertEqual(
+            await restarted.call("XPENDING", "s", "g"), [1, b"2-0", b"2-0", [[b"alice", b"1"]]]
+        )
+        self.assertIsNone(await restarted.call("XREADGROUP", "GROUP", "g", "bob", "STREAMS", "s", ">"))
+
     async def test_other_databases_are_replayed_and_appended_to(self):
         connection = await self.connect()
         await connection.call("SELECT", "2")

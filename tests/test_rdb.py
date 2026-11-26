@@ -2,9 +2,9 @@ import base64
 import struct
 import unittest
 
-from app.persistence import lzf, rdb
+from app.persistence import listpack, lzf, rdb
 from app.persistence.crc64 import crc64
-from app.store import List, SortedSet, Store
+from app.store import List, SortedSet, Store, Stream
 from app.util import now_ms
 
 EMPTY_RDB = base64.b64decode(
@@ -151,3 +151,130 @@ class RdbRoundTripTests(unittest.TestCase):
         store = Store()
         store.set(b"dead", b"v", now_ms() - 1)
         self.assertEqual(rdb.decode(rdb.encode(store)), [])
+
+
+def round_trip(stream):
+    store = Store()
+    store.set(b"s", stream)
+    entries = rdb.decode(rdb.encode(store))
+    return entries[0].value
+
+
+def raw_id(milliseconds, sequence):
+    return struct.pack(">QQ", milliseconds, sequence)
+
+
+def prefixed(data):
+    if len(data) < 64:
+        return bytes([len(data)]) + data
+    return bytes([0x40 | (len(data) >> 8), len(data) & 0xFF]) + data
+
+
+def stream_record(kind, nodes, length, last_id, tail=b""):
+    body = bytes([kind]) + b"\x01s" + bytes([len(nodes)])
+    for master, elements in nodes:
+        body += prefixed(raw_id(*master)) + prefixed(listpack.encode(elements))
+    body += bytes([length, last_id[0], last_id[1]]) + tail
+    return b"REDIS0011\xfe\x00" + body + b"\xff"
+
+
+class StreamRdbTests(unittest.TestCase):
+    def test_entries_and_counters_survive_a_round_trip(self):
+        stream = Stream()
+        stream.add(b"5-1", [b"a", b"1", b"b", b"2"])
+        stream.add(b"5-2", [b"a", b"3", b"b", b"4"])
+        stream.add(b"7-0", [b"other", b"x"])
+        stream.add(b"900000-3", [b"a", b"", b"b", bytes(range(256))])
+        stream.delete([(5, 2)])
+        loaded = round_trip(stream)
+        self.assertEqual(loaded.entries, stream.entries)
+        self.assertEqual(loaded.last_id, (900000, 3))
+        self.assertEqual((loaded.entries_added, loaded.max_deleted_id), (4, (5, 2)))
+
+    def test_empty_stream_keeps_its_last_id(self):
+        stream = Stream()
+        stream.add(b"4-4", [b"a", b"b"])
+        stream.trim(0)
+        loaded = round_trip(stream)
+        self.assertEqual((loaded.entries, loaded.last_id, loaded.entries_added), ([], (4, 4), 1))
+
+    def test_large_streams_are_split_into_nodes(self):
+        stream = Stream()
+        for index in range(1, 251):
+            stream.add(b"%d-%d" % (index // 7 + 1, index), [b"n", b"%d" % index])
+        store = Store()
+        store.set(b"s", stream)
+        data = rdb.encode(store)
+        self.assertEqual(data[data.index(b"\x15\x01s") + 3], 3)
+        self.assertEqual(rdb.decode(data)[0].value.entries, stream.entries)
+
+    def test_ids_near_the_limits(self):
+        top = 2**64 - 1
+        stream = Stream()
+        stream.add(b"1-%d" % top, [b"a", b"b"])
+        stream.add(b"%d-0" % top, [b"a", b"b"])
+        stream.add(b"%d-%d" % (top, top), [b"a", b"b"])
+        self.assertEqual([entry[0] for entry in round_trip(stream).entries], [(1, top), (top, 0), (top, top)])
+
+    def test_consumer_groups_survive_a_round_trip(self):
+        stream = Stream()
+        for sequence in range(1, 5):
+            stream.add(b"%d-0" % sequence, [b"n", b"%d" % sequence])
+        group = stream.create_group(b"workers", (3, 0))
+        alice, _ = group.ensure_consumer(b"alice", 1000)
+        bob, _ = group.ensure_consumer(b"bob", 2000)
+        alice.active_at = 1500
+        group.deliver((1, 0), alice, 1111, 3)
+        group.deliver((3, 0), bob, 2222, 1)
+        stream.create_group(b"idle", (0, 0), 0)
+        loaded = round_trip(stream)
+        self.assertEqual(sorted(loaded.groups), [b"idle", b"workers"])
+        twin = loaded.groups[b"workers"]
+        self.assertEqual((twin.last_id, twin.entries_read), ((3, 0), 3))
+        self.assertEqual(twin.pending_ids(), [(1, 0), (3, 0)])
+        first = twin.pending[(1, 0)]
+        self.assertEqual((first.consumer.name, first.delivered_at, first.deliveries), (b"alice", 1111, 3))
+        self.assertEqual(twin.pending[(3, 0)].consumer.name, b"bob")
+        self.assertEqual((twin.consumers[b"alice"].seen_at, twin.consumers[b"alice"].active_at), (1000, 1500))
+        self.assertEqual((twin.consumers[b"bob"].seen_at, twin.consumers[b"bob"].active_at), (2000, -1))
+        self.assertEqual(twin.consumers[b"bob"].pending, {(3, 0)})
+        self.assertEqual(loaded.groups[b"idle"].pending, {})
+
+    def test_reads_the_original_stream_layout(self):
+        node = [2, 1, 2, b"a", b"b", 0]
+        node += [2, 0, 0, b"1", 17, 5]
+        node += [3, 0, 1, b"gone", b"gone", 5]
+        node += [0, 4, -2, 1, b"c", -300, 6]
+        data = stream_record(15, [((10, 5), node)], 2, (14, 3), b"\x00")
+        stream = rdb.decode(data)[0].value
+        self.assertEqual(
+            stream.entries,
+            [((10, 5), [b"a", b"1", b"b", b"17"]), ((14, 3), [b"c", b"-300"])],
+        )
+        self.assertEqual((stream.last_id, stream.entries_added, stream.groups), ((14, 3), 2, {}))
+
+    def test_reads_the_second_stream_layout_with_a_group(self):
+        node = [1, 0, 1, b"k", 0, 2, 0, 0, b"v", 4]
+        tail = b"\x01\x00" + b"\x00\x00" + b"\x09" + b"\x01"
+        tail += b"\x01g" + b"\x01\x00" + b"\x01" + b"\x01"
+        tail += raw_id(1, 0) + struct.pack("<q", 4242) + b"\x02"
+        tail += b"\x01" + b"\x01c" + struct.pack("<q", 99) + b"\x01" + raw_id(1, 0)
+        stream = rdb.decode(stream_record(19, [((1, 0), node)], 1, (1, 0), tail))[0].value
+        self.assertEqual(stream.entries, [((1, 0), [b"k", b"v"])])
+        self.assertEqual(stream.entries_added, 9)
+        pending = stream.groups[b"g"].pending[(1, 0)]
+        self.assertEqual((pending.consumer.name, pending.delivered_at, pending.deliveries), (b"c", 4242, 2))
+        self.assertEqual(stream.groups[b"g"].consumers[b"c"].seen_at, 99)
+
+    def test_corrupt_streams_are_rejected(self):
+        node = [1, 0, 1, b"k", 0, 2, 0, 0, b"v", 4]
+        good = stream_record(15, [((1, 0), node)], 1, (1, 0), b"\x00")
+        self.assertEqual(len(rdb.decode(good)), 1)
+        for data in (
+            stream_record(15, [((1, 0), node)], 2, (1, 0), b"\x00"),
+            stream_record(15, [((1, 0), node[:-2])], 1, (1, 0), b"\x00"),
+            stream_record(15, [((1, 0), [b"x"])], 1, (1, 0), b"\x00"),
+            good.replace(b"\x81k", b"\xf5k"),
+        ):
+            with self.assertRaises(rdb.RdbError):
+                rdb.decode(data)

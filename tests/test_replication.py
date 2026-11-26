@@ -194,6 +194,19 @@ class ReplicationLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(replica.deps.stores[6].get(b"k"))
         self.assertEqual(replica.deps.stores[7].get(b"k").value, b"six")
 
+    async def test_replica_loads_streams_from_the_snapshot(self):
+        await self.on_master("XADD", "s", "1-0", "a", "b")
+        await self.on_master("XADD", "s", "2-0", "a", "c")
+        await self.on_master("XGROUP", "CREATE", "s", "g", "0")
+        await self.on_master("XREADGROUP", "GROUP", "g", "alice", "COUNT", "1", "STREAMS", "s", ">")
+        replica = await self.start_replica()
+        stream = replica.deps.store.get(b"s").value
+        self.assertEqual(stream.entries, [((1, 0), [b"a", b"b"]), ((2, 0), [b"a", b"c"])])
+        self.assertEqual(stream.groups[b"g"].pending_ids(), [(1, 0)])
+        await self.on_master("XREADGROUP", "GROUP", "g", "alice", "STREAMS", "s", ">")
+        await self.until(lambda: len(stream.groups[b"g"].pending) == 2)
+        self.assertEqual(stream.groups[b"g"].last_id, (2, 0))
+
     async def test_replica_follows_consumer_group_state(self):
         replica = await self.start_replica()
         for sequence in (1, 2, 3):

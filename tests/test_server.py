@@ -170,6 +170,27 @@ class ServerTests(ServerTestCase):
         self.assertEqual(await restarted.call("GET", "k"), b"v")
         self.assertEqual(await restarted.call("HGETALL", "h"), [b"f", b"1"])
 
+    async def test_snapshot_restores_streams_and_groups(self):
+        connection = await self.connect()
+        for sequence in (1, 2, 3):
+            await connection.call("XADD", "s", "%d-0" % sequence, "n", sequence)
+        await connection.call("XGROUP", "CREATE", "s", "g", "0")
+        await connection.call("XREADGROUP", "GROUP", "g", "alice", "COUNT", "2", "STREAMS", "s", ">")
+        await connection.call("SAVE")
+        restarted = await self.connect(await self.start_server())
+        self.assertEqual(
+            await restarted.call("XRANGE", "s", "-", "+"),
+            [[b"1-0", [b"n", b"1"]], [b"2-0", [b"n", b"2"]], [b"3-0", [b"n", b"3"]]],
+        )
+        self.assertEqual(
+            await restarted.call("XPENDING", "s", "g"), [2, b"1-0", b"2-0", [[b"alice", b"2"]]]
+        )
+        self.assertEqual(
+            await restarted.call("XREADGROUP", "GROUP", "g", "bob", "STREAMS", "s", ">"),
+            [[b"s", [[b"3-0", [b"n", b"3"]]]]],
+        )
+        self.assertEqual(await restarted.call("XADD", "s", "3-1", "n", "4"), b"3-1")
+
     async def test_snapshot_restores_every_database(self):
         connection = await self.connect()
         await connection.call("SET", "k", "zero")

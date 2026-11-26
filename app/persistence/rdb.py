@@ -1,9 +1,9 @@
 import struct
 from dataclasses import dataclass
 
-from app.persistence import lzf
+from app.persistence import listpack, lzf
 from app.persistence.crc64 import crc64
-from app.store import List, SortedSet, Store
+from app.store import List, SortedSet, Store, Stream
 
 MAGIC = b"REDIS"
 VERSION = b"0011"
@@ -24,6 +24,17 @@ TYPE_SET = 2
 TYPE_ZSET = 3
 TYPE_HASH = 4
 TYPE_ZSET_2 = 5
+TYPE_STREAM = 15
+TYPE_STREAM_2 = 19
+TYPE_STREAM_3 = 21
+STREAM_TYPES = (TYPE_STREAM, TYPE_STREAM_2, TYPE_STREAM_3)
+
+ENTRY_DELETED = 1
+ENTRY_SAME_FIELDS = 2
+NODE_ENTRIES = 100
+ID_MASK = (1 << 64) - 1
+RAW_ID = struct.Struct(">QQ")
+TIMESTAMP = struct.Struct("<q")
 
 
 class RdbError(Exception):
@@ -136,6 +147,77 @@ def _read_hash(reader):
     return fields
 
 
+def _as_bytes(element):
+    return element if isinstance(element, bytes) else b"%d" % element
+
+
+def _read_stream_node(stream, master_key, elements):
+    master_ms, master_sequence = RAW_ID.unpack(master_key)
+    cursor = iter(elements)
+    live = next(cursor)
+    deleted = next(cursor)
+    master_fields = [_as_bytes(next(cursor)) for _ in range(next(cursor))]
+    next(cursor)
+    for _ in range(live + deleted):
+        flags = next(cursor)
+        milliseconds = (master_ms + next(cursor)) & ID_MASK
+        sequence = (master_sequence + next(cursor)) & ID_MASK
+        fields = []
+        if flags & ENTRY_SAME_FIELDS:
+            for name in master_fields:
+                fields += [name, _as_bytes(next(cursor))]
+        else:
+            for _ in range(next(cursor)):
+                fields += [_as_bytes(next(cursor)), _as_bytes(next(cursor))]
+        next(cursor)
+        if not flags & ENTRY_DELETED:
+            stream.entries.append(((milliseconds, sequence), fields))
+
+
+def _read_stream_group(reader, kind, stream):
+    name = reader.string()
+    last_id = (reader.size(), reader.size())
+    entries_read = reader.size() if kind >= TYPE_STREAM_2 else None
+    if entries_read is not None and entries_read > 1 << 62:
+        entries_read = None
+    group = stream.create_group(name, last_id, entries_read)
+    deliveries = {}
+    for _ in range(reader.size()):
+        entry_id = RAW_ID.unpack(reader.read(16))
+        delivered_at = TIMESTAMP.unpack(reader.read(8))[0]
+        deliveries[entry_id] = (delivered_at, reader.size())
+    for _ in range(reader.size()):
+        consumer, _ = group.ensure_consumer(reader.string(), TIMESTAMP.unpack(reader.read(8))[0])
+        if kind >= TYPE_STREAM_3:
+            consumer.active_at = TIMESTAMP.unpack(reader.read(8))[0]
+        for _ in range(reader.size()):
+            entry_id = RAW_ID.unpack(reader.read(16))
+            group.deliver(entry_id, consumer, *deliveries[entry_id])
+
+
+def _read_stream(reader, kind):
+    stream = Stream()
+    try:
+        for _ in range(reader.size()):
+            master_key = reader.string()
+            _read_stream_node(stream, master_key, listpack.decode(reader.string()))
+        length = reader.size()
+        stream.last_id = (reader.size(), reader.size())
+        stream.entries_added = length
+        if kind >= TYPE_STREAM_2:
+            reader.size()
+            reader.size()
+            stream.max_deleted_id = (reader.size(), reader.size())
+            stream.entries_added = reader.size()
+        for _ in range(reader.size()):
+            _read_stream_group(reader, kind, stream)
+    except (ValueError, KeyError, StopIteration, struct.error) as exc:
+        raise RdbError("corrupt stream: %r" % exc) from exc
+    if length != len(stream.entries):
+        raise RdbError("stream length does not match its entries")
+    return stream
+
+
 def _read_value(reader, kind):
     if kind == TYPE_STRING:
         return reader.string()
@@ -147,6 +229,8 @@ def _read_value(reader, kind):
         return _read_hash(reader)
     if kind in (TYPE_ZSET, TYPE_ZSET_2):
         return _read_sorted_set(reader, kind)
+    if kind in STREAM_TYPES:
+        return _read_stream(reader, kind)
     raise RdbError("unsupported value type: 0x%02X" % kind)
 
 
@@ -207,6 +291,68 @@ def _string(data):
     return _length(len(data)) + data
 
 
+def _signed(value):
+    value &= ID_MASK
+    return value - (1 << 64) if value >> 63 else value
+
+
+def _id_lengths(entry_id):
+    return _length(entry_id[0]) + _length(entry_id[1])
+
+
+def _encode_stream_node(entries):
+    master_id = entries[0][0]
+    master_fields = entries[0][1][::2]
+    elements = [len(entries), 0, len(master_fields)] + master_fields + [0]
+    for entry_id, fields in entries:
+        names = fields[::2]
+        same = names == master_fields
+        elements.append(ENTRY_SAME_FIELDS if same else 0)
+        elements.append(_signed(entry_id[0] - master_id[0]))
+        elements.append(_signed(entry_id[1] - master_id[1]))
+        if same:
+            elements += fields[1::2]
+            elements.append(len(names) + 3)
+        else:
+            elements.append(len(names))
+            elements += fields
+            elements.append(2 * len(names) + 4)
+    return _string(RAW_ID.pack(*master_id)) + _string(listpack.encode(elements))
+
+
+def _encode_stream_group(name, group):
+    body = bytearray(_string(name) + _id_lengths(group.last_id) + _length(group.entries_read))
+    body += _length(len(group.pending))
+    for entry_id in group.pending_ids():
+        pending = group.pending[entry_id]
+        body += RAW_ID.pack(*entry_id) + TIMESTAMP.pack(pending.delivered_at)
+        body += _length(pending.deliveries)
+    body += _length(len(group.consumers))
+    for consumer_name in sorted(group.consumers):
+        consumer = group.consumers[consumer_name]
+        body += _string(consumer_name)
+        body += TIMESTAMP.pack(consumer.seen_at) + TIMESTAMP.pack(consumer.active_at)
+        body += _length(len(consumer.pending))
+        for entry_id in sorted(consumer.pending):
+            body += RAW_ID.pack(*entry_id)
+    return body
+
+
+def _encode_stream(stream):
+    entries = stream.entries
+    nodes = [entries[start:start + NODE_ENTRIES] for start in range(0, len(entries), NODE_ENTRIES)]
+    body = bytearray(_length(len(nodes)))
+    for node in nodes:
+        body += _encode_stream_node(node)
+    body += _length(len(entries))
+    body += _id_lengths(stream.last_id) + _id_lengths(stream.first_id)
+    body += _id_lengths(stream.max_deleted_id) + _length(stream.entries_added)
+    body += _length(len(stream.groups))
+    for name in sorted(stream.groups):
+        body += _encode_stream_group(name, stream.groups[name])
+    return bytes(body)
+
+
 def _encode_value(value):
     if isinstance(value, bytes):
         return TYPE_STRING, _string(value)
@@ -222,6 +368,8 @@ def _encode_value(value):
             _string(member) + struct.pack("<d", score) for member, score in value.list
         )
         return TYPE_ZSET_2, _length(len(value)) + body
+    if isinstance(value, Stream):
+        return TYPE_STREAM_3, _encode_stream(value)
     return None
 
 

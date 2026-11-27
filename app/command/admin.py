@@ -1,6 +1,7 @@
 import os
 import time
 
+from app.command.keyspec import key_range, keys_of
 from app.command.registry import command
 from app.command.registry import COMMANDS
 from app.errors import RedisError
@@ -152,6 +153,18 @@ def config_(ctx, args):
     )
 
 
+def _get_keys(args):
+    spec = COMMANDS.get(args[0].lower()) if args else None
+    if spec is None:
+        raise RedisError("ERR Invalid command specified")
+    if not spec.accepts(len(args)):
+        raise RedisError("ERR Invalid number of arguments specified for command")
+    names = [key for key, _ in keys_of(args)]
+    if not names:
+        raise RedisError("ERR The command has no key arguments")
+    return array(names)
+
+
 @command("command", -1)
 def command_(ctx, args):
     action = args[0].upper() if args else b""
@@ -161,11 +174,15 @@ def command_(ctx, args):
         return array(sorted(COMMANDS))
     if action == b"DOCS":
         return RespBuilder().empty_array().build()
+    if action == b"GETKEYS":
+        return _get_keys(args[1:])
     builder = RespBuilder().array(len(COMMANDS))
     for name in sorted(COMMANDS):
         spec = COMMANDS[name]
         flag = b"write" if spec.write else b"readonly"
-        builder.array(3).bulk_string(name).integer(spec.arity).array_bulk_strings([flag])
+        builder.array(6).bulk_string(name).integer(spec.arity).array_bulk_strings([flag])
+        for position in key_range(name):
+            builder.integer(position)
     return builder.build()
 
 

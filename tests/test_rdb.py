@@ -278,3 +278,63 @@ class StreamRdbTests(unittest.TestCase):
         ):
             with self.assertRaises(rdb.RdbError):
                 rdb.decode(data)
+
+
+def record(kind, payload):
+    return b"REDIS0011\xfe\x00" + bytes([kind]) + b"\x01k" + payload + b"\xff"
+
+
+def packed(elements):
+    return prefixed(listpack.encode(elements))
+
+
+class CompactEncodingTests(unittest.TestCase):
+    def value(self, kind, payload):
+        return rdb.decode(record(kind, payload))[0].value
+
+    def test_listpack_hash(self):
+        self.assertEqual(
+            self.value(16, packed([b"name", b"redis", b"port", 6379])),
+            {b"name": b"redis", b"port": b"6379"},
+        )
+        self.assertEqual(self.value(16, b"\x0d" + bytes.fromhex("0d0000000200816602817602ff")), {b"f": b"v"})
+
+    def test_listpack_sorted_set(self):
+        zset = self.value(17, packed([b"a", 1, b"b", b"2.5", b"c", b"-inf", b"d", b"inf"]))
+        self.assertEqual(
+            list(zset.list), [(b"c", float("-inf")), (b"a", 1.0), (b"b", 2.5), (b"d", float("inf"))]
+        )
+
+    def test_listpack_set(self):
+        self.assertEqual(self.value(20, packed([b"x", 7, b"y"])), {b"x", b"7", b"y"})
+
+    def test_quicklist_with_packed_and_plain_nodes(self):
+        payload = b"\x03" + b"\x02" + packed([b"a", 1]) + b"\x01" + prefixed(b"big") + b"\x02" + packed([b"z"])
+        self.assertEqual(list(self.value(18, payload)), [b"a", b"1", b"big", b"z"])
+
+    def test_intset_widths(self):
+        for width, numbers in ((2, [-5, 0, 300]), (4, [-70000, 70000]), (8, [-(2**40), 2**40])):
+            blob = struct.pack("<II", width, len(numbers))
+            blob += b"".join(number.to_bytes(width, "little", signed=True) for number in numbers)
+            self.assertEqual(self.value(11, prefixed(blob)), {b"%d" % number for number in numbers})
+
+    def test_compressed_listpack(self):
+        raw = listpack.encode([b"a" * 24, b"v"])
+        chunks = [raw[start:start + 32] for start in range(0, len(raw), 32)]
+        compressed = b"".join(bytes([len(chunk) - 1]) + chunk for chunk in chunks)
+        self.assertEqual(lzf.decompress(compressed, len(raw)), raw)
+        payload = b"\xc3" + bytes([len(compressed), len(raw)]) + compressed
+        self.assertEqual(self.value(16, payload), {b"a" * 24: b"v"})
+
+    def test_rejects_corrupt_compact_values(self):
+        for kind, payload in (
+            (16, packed([b"only-a-field"])),
+            (16, prefixed(b"not a listpack")),
+            (17, packed([b"member", b"score"])),
+            (18, b"\x01\x07" + packed([b"a"])),
+            (11, prefixed(struct.pack("<II", 3, 1) + b"abc")),
+            (11, prefixed(struct.pack("<II", 2, 2) + b"ab")),
+            (11, prefixed(b"abc")),
+        ):
+            with self.assertRaises(rdb.RdbError):
+                rdb.decode(record(kind, payload))

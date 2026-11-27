@@ -24,7 +24,15 @@ TYPE_SET = 2
 TYPE_ZSET = 3
 TYPE_HASH = 4
 TYPE_ZSET_2 = 5
+TYPE_SET_INTSET = 11
 TYPE_STREAM = 15
+TYPE_HASH_LISTPACK = 16
+TYPE_ZSET_LISTPACK = 17
+TYPE_LIST_QUICKLIST_2 = 18
+TYPE_SET_LISTPACK = 20
+QUICKLIST_PLAIN = 1
+QUICKLIST_PACKED = 2
+INTSET_HEADER = struct.Struct("<II")
 TYPE_STREAM_2 = 19
 TYPE_STREAM_3 = 21
 STREAM_TYPES = (TYPE_STREAM, TYPE_STREAM_2, TYPE_STREAM_3)
@@ -151,6 +159,55 @@ def _as_bytes(element):
     return element if isinstance(element, bytes) else b"%d" % element
 
 
+def _unpack(reader):
+    try:
+        return [_as_bytes(element) for element in listpack.decode(reader.string())]
+    except ValueError as exc:
+        raise RdbError("corrupt listpack: %s" % exc) from exc
+
+
+def _pairs(elements):
+    if len(elements) % 2:
+        raise RdbError("listpack holds an odd number of elements")
+    return zip(elements[::2], elements[1::2])
+
+
+def _read_packed_sorted_set(reader):
+    zset = SortedSet()
+    for member, score in _pairs(_unpack(reader)):
+        try:
+            zset.list.insert(float(score), member)
+        except ValueError as exc:
+            raise RdbError("invalid sorted set score: %r" % score) from exc
+    return zset
+
+
+def _read_quicklist(reader):
+    items = []
+    for _ in range(reader.size()):
+        container = reader.size()
+        if container == QUICKLIST_PLAIN:
+            items.append(reader.string())
+        elif container == QUICKLIST_PACKED:
+            items += _unpack(reader)
+        else:
+            raise RdbError("unknown quicklist container: %d" % container)
+    return List(items)
+
+
+def _read_intset(reader):
+    data = reader.string()
+    if len(data) < INTSET_HEADER.size:
+        raise RdbError("truncated intset")
+    width, count = INTSET_HEADER.unpack_from(data)
+    if width not in (2, 4, 8) or len(data) != INTSET_HEADER.size + width * count:
+        raise RdbError("corrupt intset")
+    members = set()
+    for start in range(INTSET_HEADER.size, len(data), width):
+        members.add(b"%d" % int.from_bytes(data[start:start + width], "little", signed=True))
+    return members
+
+
 def _read_stream_node(stream, master_key, elements):
     master_ms, master_sequence = RAW_ID.unpack(master_key)
     cursor = iter(elements)
@@ -231,6 +288,16 @@ def _read_value(reader, kind):
         return _read_sorted_set(reader, kind)
     if kind in STREAM_TYPES:
         return _read_stream(reader, kind)
+    if kind == TYPE_HASH_LISTPACK:
+        return dict(_pairs(_unpack(reader)))
+    if kind == TYPE_ZSET_LISTPACK:
+        return _read_packed_sorted_set(reader)
+    if kind == TYPE_LIST_QUICKLIST_2:
+        return _read_quicklist(reader)
+    if kind == TYPE_SET_LISTPACK:
+        return set(_unpack(reader))
+    if kind == TYPE_SET_INTSET:
+        return _read_intset(reader)
     raise RdbError("unsupported value type: 0x%02X" % kind)
 
 

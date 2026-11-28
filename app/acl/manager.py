@@ -9,6 +9,7 @@ class AclManager:
         default = self.get_or_create_user(DEFAULT_USER)
         default.enable()
         default.allow_any_password()
+        default.allow_everything()
 
     @property
     def default_user(self):
@@ -27,7 +28,11 @@ class AclManager:
     def delete_user(self, username):
         if username == DEFAULT_USER:
             return False
-        return self.users.pop(username, None) is not None
+        user = self.users.pop(username, None)
+        if user is None:
+            return False
+        user.reset()
+        return True
 
     def initial_user(self):
         default = self.default_user

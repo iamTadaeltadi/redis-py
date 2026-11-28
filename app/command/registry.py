@@ -8,6 +8,7 @@ class CommandSpec:
     handler: Callable
     arity: int
     write: bool = False
+    group: str = ""
 
     def accepts(self, argc):
         if self.arity >= 0:
@@ -21,7 +22,8 @@ COMMANDS = {}
 def command(name, arity, write=False):
     def register(handler):
         key = name.lower().encode()
-        COMMANDS[key] = CommandSpec(key, handler, arity, write)
+        group = handler.__module__.rsplit(".", 1)[-1]
+        COMMANDS[key] = CommandSpec(key, handler, arity, write, group)
         return handler
 
     return register

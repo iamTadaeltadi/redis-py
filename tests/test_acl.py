@@ -36,6 +36,58 @@ class UserTests(unittest.TestCase):
         self.assertFalse(user.validate_password("one"))
         self.assertTrue(user.validate_password("two"))
 
+    def test_command_rules_apply_in_order(self):
+        user = User("alice")
+        self.assertFalse(user.can_run("get", None, {"read", "string"}))
+        user.add_command_rule(True, "@read")
+        user.add_command_rule(False, "keys")
+        user.add_command_rule(True, "config|get")
+        self.assertTrue(user.can_run("get", None, {"read", "string"}))
+        self.assertFalse(user.can_run("set", None, {"write", "string"}))
+        self.assertFalse(user.can_run("keys", None, {"read", "keyspace"}))
+        self.assertTrue(user.can_run("config", "get", {"admin"}))
+        self.assertFalse(user.can_run("config", "set", {"admin"}))
+        self.assertFalse(user.can_run("config", None, {"admin"}))
+        user.add_command_rule(True, "@all")
+        self.assertEqual(user.commands, [("+", "@all")])
+        user.add_command_rule(False, "config|set")
+        self.assertTrue(user.can_run("config", "get", {"admin"}))
+        self.assertFalse(user.can_run("config", "set", {"admin"}))
+
+    def test_key_patterns_grant_read_and_write_separately(self):
+        user = User("alice")
+        self.assertFalse(user.can_access_key(b"cache:1", "r"))
+        user.add_key_pattern("rw", b"cache:*")
+        user.add_key_pattern("r", b"config:*")
+        user.add_key_pattern("w", b"log")
+        self.assertTrue(user.can_access_key(b"cache:1", "rw"))
+        self.assertTrue(user.can_access_key(b"config:x", "r"))
+        self.assertFalse(user.can_access_key(b"config:x", "w"))
+        self.assertFalse(user.can_access_key(b"config:x", "rw"))
+        self.assertTrue(user.can_access_key(b"log", "w"))
+        self.assertFalse(user.can_access_key(b"log", "r"))
+        self.assertFalse(user.can_access_key(b"other", "r"))
+
+    def test_channel_patterns(self):
+        user = User("alice")
+        self.assertFalse(user.can_access_channel(b"news.uk"))
+        user.add_channel_pattern(b"news.*")
+        self.assertTrue(user.can_access_channel(b"news.uk"))
+        self.assertFalse(user.can_access_channel(b"sport"))
+        self.assertTrue(user.can_access_channel(b"news.*", literal=True))
+        self.assertFalse(user.can_access_channel(b"news.u*", literal=True))
+        user.add_channel_pattern(b"*")
+        self.assertTrue(user.can_access_channel(b"anything*", literal=True))
+
+    def test_deleted_users_lose_their_permissions(self):
+        manager = AclManager()
+        user = manager.get_or_create_user("alice")
+        user.allow_everything()
+        self.assertTrue(manager.delete_user("alice"))
+        self.assertFalse(user.can_run("get", None, {"read"}))
+        self.assertFalse(manager.delete_user("default"))
+        self.assertTrue(manager.default_user.can_run("get", None, {"read"}))
+
     def test_manager_has_an_open_default_user(self):
         manager = AclManager()
         self.assertIs(manager.initial_user(), manager.default_user)
@@ -50,13 +102,16 @@ class AclCommandTests(CommandTestCase):
     async def test_getuser_default(self):
         self.assertEqual(
             await self.cmd("ACL", "GETUSER", "default"),
-            [b"flags", [b"on", b"nopass"], b"passwords", []],
+            [
+                b"flags", [b"on", b"nopass"], b"passwords", [],
+                b"commands", b"+@all", b"keys", b"~*", b"channels", b"&*", b"selectors", [],
+            ],
         )
         self.assertIsNone(await self.cmd("ACL", "GETUSER", "ghost"))
 
     async def test_setuser_and_auth(self):
         self.assertEqual(await self.cmd("ACL", "SETUSER", "alice", "on", ">secret"), "OK")
-        flags, passwords = (await self.cmd("ACL", "GETUSER", "alice"))[1::2]
+        flags, passwords = (await self.cmd("ACL", "GETUSER", "alice"))[1:4:2]
         self.assertEqual(flags, [b"on"])
         self.assertEqual(passwords, [hash_password("secret").encode()])
         self.assertError(await self.cmd("AUTH", "alice", "wrong"), "WRONGPASS")
@@ -95,6 +150,62 @@ class AclCommandTests(CommandTestCase):
         self.assertTrue(listing[0].startswith(b"user alice on #"))
         self.assertEqual(await self.cmd("ACL", "DELUSER", "alice", "default", "ghost"), 1)
         self.assertEqual(await self.cmd("ACL", "USERS"), [b"default"])
+
+    async def test_new_users_start_without_permissions(self):
+        await self.cmd("ACL", "SETUSER", "alice")
+        info = await self.cmd("ACL", "GETUSER", "alice")
+        self.assertEqual(info[4:], [b"commands", b"-@all", b"keys", b"", b"channels", b"resetchannels", b"selectors", []])
+        self.assertEqual((await self.cmd("ACL", "LIST"))[0], b"user alice off resetchannels -@all")
+
+    async def test_setuser_stores_command_key_and_channel_rules(self):
+        await self.cmd(
+            "ACL", "SETUSER", "alice", "on", "nopass", "~cache:*", "%R~config:*", "%W~log",
+            "&news.*", "+@read", "+SET", "-keys", "+config|get",
+        )
+        info = dict(zip(*[iter(await self.cmd("ACL", "GETUSER", "alice"))] * 2))
+        self.assertEqual(info[b"commands"], b"-@all +@read +set -keys +config|get")
+        self.assertEqual(info[b"keys"], b"~cache:* %R~config:* %W~log")
+        self.assertEqual(info[b"channels"], b"&news.*")
+        self.assertEqual(
+            (await self.cmd("ACL", "LIST"))[0],
+            b"user alice on nopass ~cache:* %R~config:* %W~log &news.* -@all +@read +set -keys +config|get",
+        )
+
+    async def test_broad_rules_replace_earlier_ones(self):
+        await self.cmd("ACL", "SETUSER", "alice", "+get", "+set", "allcommands", "-get")
+        await self.cmd("ACL", "SETUSER", "alice", "~a", "resetkeys", "allkeys", "&x", "allchannels")
+        info = await self.cmd("ACL", "GETUSER", "alice")
+        self.assertEqual(info[5::2], [b"+@all -get", b"~*", b"&*", []])
+        await self.cmd("ACL", "SETUSER", "alice", "+get", "nocommands", "resetchannels")
+        self.assertEqual((await self.cmd("ACL", "GETUSER", "alice"))[5::2], [b"-@all", b"~*", b"resetchannels", []])
+        await self.cmd("ACL", "SETUSER", "alice", "on", ">pw", "reset")
+        self.assertEqual((await self.cmd("ACL", "LIST"))[0], b"user alice off resetchannels -@all")
+
+    async def test_bad_rules_change_nothing(self):
+        await self.cmd("ACL", "SETUSER", "alice", "on", "+get")
+        before = await self.cmd("ACL", "GETUSER", "alice")
+        for rule, message in (
+            ("+nosuchcommand", "Unknown command or category name in ACL"),
+            ("-@nosuchcategory", "Unknown command or category name in ACL"),
+            ("%X~key", "Syntax error"),
+            ("~", "Syntax error"),
+            ("(~key +get)", "selectors are not supported"),
+        ):
+            reply = await self.cmd("ACL", "SETUSER", "alice", "+set", "~added", rule)
+            self.assertError(reply, "ERR Error in ACL SETUSER modifier '%s': %s" % (rule, message))
+        self.assertEqual(await self.cmd("ACL", "GETUSER", "alice"), before)
+        self.assertError(await self.cmd("ACL", "SETUSER", "fresh", "+nope"), "ERR Error in ACL SETUSER")
+        self.assertEqual(await self.cmd("ACL", "USERS"), [b"alice", b"default"])
+
+    async def test_cat(self):
+        categories = await self.cmd("ACL", "CAT")
+        for name in (b"read", b"write", b"string", b"stream", b"admin", b"dangerous", b"pubsub"):
+            self.assertIn(name, categories)
+        strings = await self.cmd("ACL", "CAT", "string")
+        self.assertIn(b"get", strings)
+        self.assertNotIn(b"lpush", strings)
+        self.assertEqual(await self.cmd("ACL", "CAT", "geo"), [b"geoadd", b"geodist", b"geopos", b"geosearch"])
+        self.assertError(await self.cmd("ACL", "CAT", "nope"), "ERR Unknown category 'nope'")
 
     async def test_unknown_subcommand(self):
         self.assertError(await self.cmd("ACL", "BOGUS"), "ERR unknown subcommand")

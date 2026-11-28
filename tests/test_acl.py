@@ -110,7 +110,7 @@ class AclCommandTests(CommandTestCase):
         self.assertIsNone(await self.cmd("ACL", "GETUSER", "ghost"))
 
     async def test_setuser_and_auth(self):
-        self.assertEqual(await self.cmd("ACL", "SETUSER", "alice", "on", ">secret"), "OK")
+        self.assertEqual(await self.cmd("ACL", "SETUSER", "alice", "on", ">secret", "+acl"), "OK")
         flags, passwords = (await self.cmd("ACL", "GETUSER", "alice"))[1:4:2]
         self.assertEqual(flags, [b"on"])
         self.assertEqual(passwords, [hash_password("secret").encode()])
@@ -119,12 +119,13 @@ class AclCommandTests(CommandTestCase):
         self.assertEqual(await self.cmd("ACL", "WHOAMI"), b"alice")
 
     async def test_disabled_users_cannot_authenticate(self):
+        visitor = self.new_client()
         await self.cmd("ACL", "SETUSER", "bob", ">pw")
-        self.assertError(await self.cmd("AUTH", "bob", "pw"), "WRONGPASS")
+        self.assertError(await self.cmd("AUTH", "bob", "pw", client=visitor), "WRONGPASS")
         await self.cmd("ACL", "SETUSER", "bob", "on")
-        self.assertEqual(await self.cmd("AUTH", "bob", "pw"), "OK")
+        self.assertEqual(await self.cmd("AUTH", "bob", "pw", client=visitor), "OK")
         await self.cmd("ACL", "SETUSER", "bob", "off")
-        self.assertError(await self.cmd("AUTH", "bob", "pw"), "WRONGPASS")
+        self.assertError(await self.cmd("AUTH", "bob", "pw", client=visitor), "WRONGPASS")
 
     async def test_setuser_rules(self):
         await self.cmd("ACL", "SETUSER", "carol", "on", ">a", ">b", "<a", "~*", "+@all")

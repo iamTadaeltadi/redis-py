@@ -3,6 +3,7 @@ import copy
 from app import errors
 from app.acl.user import KEY_ACCESS, User
 from app.command.categories import CATEGORIES, commands_in
+from app.command.permissions import denial
 from app.command.registry import COMMANDS, command
 from app.errors import RedisError
 from app.resp.response import OK
@@ -133,6 +134,21 @@ def _categories(args):
     return array(commands_in(category))
 
 
+def _dry_run(ctx, args):
+    if len(args) < 3:
+        raise errors.wrong_args("acl|dryrun")
+    user = ctx.deps.acl.find_user(_text(args[1]))
+    if user is None:
+        raise RedisError("ERR User '%s' not found" % _text(args[1]))
+    spec = COMMANDS.get(args[2].lower())
+    if spec is None:
+        raise RedisError("ERR Command '%s' not found" % _text(args[2]))
+    if not spec.accepts(len(args) - 2):
+        raise errors.wrong_args(_text(args[2]).lower())
+    reason = denial(user, args[2:])
+    return OK if reason is None else bulk(reason)
+
+
 def _delete_users(ctx, args):
     if len(args) < 2:
         raise errors.wrong_args("acl|deluser")
@@ -158,6 +174,8 @@ def acl(ctx, args):
         return _delete_users(ctx, args)
     if action == b"CAT":
         return _categories(args)
+    if action == b"DRYRUN":
+        return _dry_run(ctx, args)
     raise RedisError(
         "ERR unknown subcommand '%s'. Try ACL HELP." % args[0].decode("utf-8", "replace")
     )

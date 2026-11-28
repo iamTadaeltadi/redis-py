@@ -30,6 +30,14 @@ class User:
         self.key_patterns = []
         self.channel_patterns = []
 
+    @property
+    def unrestricted(self):
+        return (
+            self.commands == [ALL_COMMANDS]
+            and ("rw", b"*") in self.key_patterns
+            and b"*" in self.channel_patterns
+        )
+
     def reset(self):
         self.flags = ["off"]
         self.passwords = []

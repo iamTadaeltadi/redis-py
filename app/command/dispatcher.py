@@ -9,6 +9,7 @@ from app.acl.manager import AclManager
 from app.aof.aof import Aof
 from app.client import Client
 from app.client import ClientMode
+from app.command.permissions import denial
 from app.command.registry import COMMANDS
 from app.config import Config
 from app.database import Database
@@ -89,6 +90,20 @@ def queue_command(client, args):
     return QUEUED
 
 
+def authorize(client, args):
+    user = client.user
+    if user is None:
+        raise RedisError(errors.NO_AUTH)
+    if user.unrestricted:
+        return
+    reason = denial(user, args)
+    if reason is None:
+        return
+    if client.mode is ClientMode.MULTI:
+        client.queue_failed = True
+    raise RedisError("NOPERM " + reason)
+
+
 async def run(client, args, deps, persist, mode, transaction=None):
     if not args:
         raise RedisError(errors.EMPTY_COMMAND)
@@ -100,8 +115,8 @@ async def run(client, args, deps, persist, mode, transaction=None):
         if spec is None:
             raise errors.unknown_command(args[0], args[1:])
         raise errors.wrong_args(name.decode())
-    if mode is ExecutionMode.CLIENT and client.user is None and name not in NO_AUTH_COMMANDS:
-        raise RedisError(errors.NO_AUTH)
+    if mode is ExecutionMode.CLIENT and name not in NO_AUTH_COMMANDS:
+        authorize(client, args)
     if client.mode is ClientMode.SUBSCRIBE and name not in SUBSCRIBE_ALLOWED:
         raise errors.subscribe_context(name)
     if spec.write and mode is ExecutionMode.CLIENT and deps.config.is_replica:

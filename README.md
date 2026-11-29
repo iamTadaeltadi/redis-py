@@ -6,10 +6,6 @@ The project explores Redis internals by implementing the RESP protocol, command 
 data structures, persistence and replication from scratch. It has no third-party
 dependencies and runs on the standard library `asyncio` event loop.
 
-It started as a Python port of [Cozzytree/redis-go](https://github.com/Cozzytree/redis-go)
-and keeps the same module layout, then extends it with more commands and a more complete
-persistence and replication story.
-
 ## Running
 
 Python 3.10 or newer is required.

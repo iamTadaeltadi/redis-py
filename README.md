@@ -45,6 +45,7 @@ redis-cli -p 6379 GET greeting
 | `--appendfilename` | `appendonly.aof` | Base name of AOF files |
 | `--appendfsync always\|everysec\|no` | `everysec` | When the AOF is flushed to disk |
 | `--requirepass` | none | Password required for the default user |
+| `--databases` | `16` | Number of databases available to `SELECT` |
 
 ## Supported commands
 
@@ -53,19 +54,20 @@ redis-cli -p 6379 GET greeting
 | Connection | `PING` `ECHO` `QUIT` `AUTH` `HELLO` `SELECT` `CLIENT` `COMMAND` `TIME` |
 | Strings | `GET` `SET` `SETNX` `SETEX` `PSETEX` `GETSET` `GETDEL` `GETEX` `MGET` `MSET` `MSETNX` `APPEND` `STRLEN` `INCR` `DECR` `INCRBY` `DECRBY` `INCRBYFLOAT` `GETRANGE` `SUBSTR` `SETRANGE` |
 | Bitmaps | `SETBIT` `GETBIT` `BITCOUNT` `BITOP` `BITPOS` |
-| Keys | `DEL` `UNLINK` `EXISTS` `TYPE` `KEYS` `SCAN` `RENAME` `RENAMENX` `COPY` `TOUCH` `RANDOMKEY` `DBSIZE` `FLUSHDB` `FLUSHALL` `EXPIRE` `PEXPIRE` `EXPIREAT` `PEXPIREAT` `TTL` `PTTL` `PERSIST` `EXPIRETIME` `PEXPIRETIME` |
+| Keys | `DEL` `UNLINK` `EXISTS` `TYPE` `KEYS` `SCAN` `RENAME` `RENAMENX` `COPY` `MOVE` `SWAPDB` `TOUCH` `RANDOMKEY` `DBSIZE` `FLUSHDB` `FLUSHALL` `EXPIRE` `PEXPIRE` `EXPIREAT` `PEXPIREAT` `TTL` `PTTL` `PERSIST` `EXPIRETIME` `PEXPIRETIME` |
 | Lists | `LPUSH` `RPUSH` `LPUSHX` `RPUSHX` `LPOP` `RPOP` `BLPOP` `BRPOP` `LRANGE` `LLEN` `LINDEX` `LSET` `LREM` `LTRIM` `LINSERT` `LMOVE` `RPOPLPUSH` |
 | Hashes | `HSET` `HGET` `HMSET` `HMGET` `HGETALL` `HDEL` `HEXISTS` `HLEN` `HKEYS` `HVALS` `HINCRBY` `HINCRBYFLOAT` `HSETNX` `HSTRLEN` |
 | Sets | `SADD` `SREM` `SMEMBERS` `SCARD` `SISMEMBER` `SMISMEMBER` `SPOP` `SRANDMEMBER` `SUNION` `SINTER` `SDIFF` `SUNIONSTORE` `SINTERSTORE` `SDIFFSTORE` `SMOVE` |
 | Sorted sets | `ZADD` `ZRANK` `ZREVRANK` `ZRANGE` `ZREVRANGE` `ZRANGEBYSCORE` `ZCARD` `ZSCORE` `ZMSCORE` `ZREM` `ZINCRBY` `ZCOUNT` `ZPOPMIN` `ZPOPMAX` `ZREMRANGEBYRANK` `ZREMRANGEBYSCORE` |
 | Geo | `GEOADD` `GEOPOS` `GEODIST` `GEOSEARCH` |
-| Streams | `XADD` `XRANGE` `XREVRANGE` `XLEN` `XDEL` `XTRIM` `XREAD` |
+| Streams | `XADD` `XRANGE` `XREVRANGE` `XLEN` `XDEL` `XTRIM` `XREAD` `XSETID` `XINFO` |
+| Consumer groups | `XGROUP` `XREADGROUP` `XACK` `XPENDING` `XCLAIM` `XAUTOCLAIM` |
 | Transactions | `MULTI` `EXEC` `DISCARD` `WATCH` `UNWATCH` |
 | Pub/Sub | `SUBSCRIBE` `UNSUBSCRIBE` `PSUBSCRIBE` `PUNSUBSCRIBE` `PUBLISH` `PUBSUB` |
-| ACL | `ACL SETUSER` `ACL GETUSER` `ACL WHOAMI` `ACL LIST` `ACL USERS` `ACL DELUSER` |
+| ACL | `ACL SETUSER` `ACL GETUSER` `ACL WHOAMI` `ACL LIST` `ACL USERS` `ACL DELUSER` `ACL CAT` `ACL DRYRUN` |
 | Persistence | `SAVE` `BGSAVE` `LASTSAVE` |
 | Replication | `REPLCONF` `PSYNC` `WAIT` |
-| Server | `INFO` `CONFIG GET` `CONFIG SET` |
+| Server | `INFO` `CONFIG GET` `CONFIG SET` `COMMAND GETKEYS` |
 
 ## Layout
 
@@ -77,11 +79,11 @@ app/
   client.py          per-connection state
   database.py        typed access to the keyspace and WATCH tracking
   resp/              RESP parser and reply builder
-  store/             keyspace, lists, skip list sorted sets, streams
-  command/           command registry, dispatcher and handlers
+  store/             keyspace, lists, skip list sorted sets, streams and consumer groups
+  command/           command registry, dispatcher, handlers, key positions and permissions
   pubsub.py          channel and pattern subscriptions
-  acl/               users and authentication
-  persistence/       RDB reader and writer, CRC-64, LZF
+  acl/               users, authentication and permission rules
+  persistence/       RDB reader and writer, listpack codec, CRC-64, LZF
   aof/               append only file and manifest
   replication/       master and replica roles
 tests/               unit and integration tests
@@ -95,12 +97,26 @@ tests/               unit and integration tests
 - **Execution.** Every command is registered with its arity and a write flag. The
   dispatcher checks authentication, subscribe mode and transaction state before calling
   the handler, then hands successful writes to the AOF and to replicas.
+- **Databases.** The server holds sixteen independent keyspaces. Each connection remembers
+  the one it selected, and `WATCH`, blocking commands and expiry are tracked per database.
+  A `SELECT` is written to the AOF and sent to replicas whenever the database changes.
 - **Sorted sets.** Backed by a skip list with per-level spans, so rank lookups and
   rank ranges are logarithmic.
-- **Blocking commands.** `BLPOP`, `BRPOP` and `XREAD BLOCK` park on per-key waiters and
-  are woken in arrival order.
+- **Blocking commands.** `BLPOP`, `BRPOP`, `XREAD BLOCK` and `XREADGROUP BLOCK` park on
+  per-key waiters and are woken in arrival order.
+- **Consumer groups.** Each group keeps its last delivered ID and a pending entries list
+  that records the owner, delivery time and delivery count of every unacknowledged entry.
+  `XREADGROUP`, `XCLAIM` and `XAUTOCLAIM` are logged as absolute `XCLAIM` commands, so a
+  replica or an AOF replay ends with exactly the same pending list.
+- **Access control.** Users carry ordered command rules (`+get`, `-@dangerous`,
+  `+config|get`), key patterns with optional read or write scope (`~cache:*`, `%R~logs:*`)
+  and channel patterns (`&news.*`). The dispatcher finds the keys of each command from a
+  table of key positions and answers `NOPERM` before the command runs.
 - **Expiry.** Keys expire lazily on access and through a background sweep.
-- **Persistence.** `SAVE` writes an RDB snapshot with a CRC-64 checksum. With
+- **Persistence.** `SAVE` writes an RDB snapshot of every database with a CRC-64 checksum.
+  Streams are stored in the Redis listpack layout together with their consumer groups, and
+  the reader also understands the compact listpack, quicklist and intset encodings that
+  Redis 7 writes for small hashes, lists, sets and sorted sets. With
   `--appendonly yes` every write is appended to the AOF and replayed at startup.
   Commands whose result depends on time or randomness are rewritten before they are
   logged, so `SET k v EX 10` becomes `SET k v PXAT <timestamp>` and `SPOP` becomes `SREM`.
@@ -110,10 +126,11 @@ tests/               unit and integration tests
 
 ## Limitations
 
-- A single database (`SELECT 0`).
-- Streams are not included in RDB snapshots. The AOF does persist them.
-- RDB files written by Redis that use listpack or quicklist encodings are not readable.
-- ACL rules for commands, keys and channels are accepted but not enforced.
+- RDB files written by Redis 6 or older that use ziplist or zipmap encodings are not readable.
+- ACL users live in memory only: there is no ACL file, `ACL SAVE` or `ACL LOAD`, and
+  selectors such as `(~key +get)` are rejected.
+- `XINFO STREAM ... FULL` is not implemented.
+- A replica does not forward the command stream to replicas of its own.
 
 ## Tests
 

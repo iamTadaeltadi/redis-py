@@ -1,6 +1,6 @@
 from app.command import replay
 from app.propagation import encode_commands
-from tests.helpers import CommandTestCase
+from tests.helpers import CommandTestCase, decode
 from tests.test_server import ServerTestCase
 
 
@@ -166,3 +166,55 @@ class WirePermissionTests(ServerTestCase):
         self.assertTrue((await reader.call("SET", "public:a", "x")).message.startswith("NOPERM User reader"))
         self.assertEqual(await reader.call("PING"), "PONG")
         self.assertEqual(await admin.call("GET", "public:a"), b"1")
+
+
+class ChannelPermissionTests(PermissionTestCase):
+    async def test_new_users_cannot_use_any_channel(self):
+        alice = await self.login("+@pubsub")
+        self.assertError(
+            await self.cmd("PUBLISH", "news", "hi", client=alice),
+            "NOPERM No permissions to access the 'news' channel",
+        )
+        self.assertError(await self.cmd("SUBSCRIBE", "news", client=alice), "NOPERM No permissions")
+        self.assertEqual(self.deps.pubsub.subscription_count(alice), 0)
+
+    async def test_channel_patterns_limit_publish_and_subscribe(self):
+        alice = await self.login("+@pubsub", "&news.*")
+        self.assertEqual(await self.cmd("PUBLISH", "news.uk", "hi", client=alice), 0)
+        self.assertError(await self.cmd("PUBLISH", "sport", "hi", client=alice), "NOPERM")
+        self.assertEqual(await self.cmd("SUBSCRIBE", "news.uk", client=alice), [b"subscribe", b"news.uk", 1])
+        self.assertError(await self.cmd("SUBSCRIBE", "news.fr", "sport", client=alice), "NOPERM")
+        self.assertEqual(alice.channels, {b"news.uk"})
+
+    async def test_pattern_subscriptions_must_match_a_rule_exactly(self):
+        alice = await self.login("+@pubsub", "&news.*")
+        self.assertEqual(await self.cmd("PSUBSCRIBE", "news.*", client=alice), [b"psubscribe", b"news.*", 1])
+        self.assertError(await self.cmd("PSUBSCRIBE", "news.u*", client=alice), "NOPERM")
+        self.assertError(await self.cmd("PSUBSCRIBE", "*", client=alice), "NOPERM")
+
+    async def test_allchannels_opens_everything(self):
+        alice = await self.login("+@pubsub", "allchannels")
+        self.assertEqual(await self.cmd("PUBLISH", "anything", "hi", client=alice), 0)
+        self.assertEqual(await self.cmd("PSUBSCRIBE", "any*", client=alice), [b"psubscribe", b"any*", 1])
+        self.assertEqual(await self.cmd("PUBLISH", "anything", "hi"), 1)
+
+    async def test_unsubscribing_is_never_blocked_by_channel_rules(self):
+        alice = await self.login("+@pubsub", "&a")
+        await self.cmd("SUBSCRIBE", "a", client=alice)
+        await self.cmd("ACL", "SETUSER", "alice", "resetchannels")
+        self.assertEqual(await self.cmd("UNSUBSCRIBE", "a", client=alice), [b"unsubscribe", b"a", 0])
+
+    async def test_dryrun_reports_channel_denials(self):
+        await self.login("+@pubsub", "&ok")
+        self.assertEqual(await self.cmd("ACL", "DRYRUN", "alice", "PUBLISH", "ok", "m"), "OK")
+        self.assertEqual(
+            await self.cmd("ACL", "DRYRUN", "alice", "PUBLISH", "no", "m"),
+            b"No permissions to access the 'no' channel",
+        )
+
+    async def test_messages_reach_a_restricted_subscriber(self):
+        alice = await self.login("+@pubsub", "&room")
+        await self.cmd("SUBSCRIBE", "room", client=alice)
+        alice.writer.take()
+        self.assertEqual(await self.cmd("PUBLISH", "room", "hello"), 1)
+        self.assertEqual(decode(alice.writer.take()), [b"message", b"room", b"hello"])
